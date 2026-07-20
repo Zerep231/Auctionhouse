@@ -1,45 +1,62 @@
-name: AuctionHouseSurvival
-version: 1.0.0
+name: zauctionhouse
+version: 1.2.0
 main: dev.ahs.AuctionHousePlugin
 api-version: "1.21"
-author: OpenAI
-description: GUI-first auction house with mineral currency.
+author: Zerep231
+description: GUI-first auction house for Paper 1.21+ with vanilla mineral currency.
+
 commands:
   ah:
-    description: Main auction house command
-    usage: /ah
-    aliases: [auction, auctionhouse]
+    description: Mở giao diện nhà đấu giá
+    usage: /ah [sell|mine|claim|admin|reload|backup|cleanup|stats|inspect]
+    aliases: [auction, auctionhouse, zah]
   claim:
-    description: Claim auction deliveries
+    description: Nhận vật phẩm / khoáng sản từ đấu giá
     usage: /claim [all]
+
 permissions:
   auctionhouse.use:
+    description: Mở /ah
     default: true
   auctionhouse.sell:
+    description: Đăng bán vật phẩm
     default: true
   auctionhouse.buy:
+    description: Mua vật phẩm
     default: true
   auctionhouse.mine:
+    description: Xem listing của mình
     default: true
   auctionhouse.claim:
+    description: Nhận vật phẩm giao hàng
     default: true
   auctionhouse.claimall:
+    description: Nhận tất cả giao hàng
     default: true
   auctionhouse.admin:
+    description: Mở panel Admin
     default: op
   auctionhouse.reload:
+    description: /ah reload
     default: op
   auctionhouse.backup:
+    description: /ah backup
     default: op
   auctionhouse.cleanup:
+    description: /ah cleanup
     default: op
   auctionhouse.debug:
+    description: Bật/tắt debug mode
     default: op
   auctionhouse.inspect:
+    description: /ah inspect <player>
     default: op
   auctionhouse.bypass.cooldown:
+    description: Bỏ qua cooldown đăng bán
     default: op
   auctionhouse.bypass.blacklist:
+    description: Bán item trong blacklist
     default: op
   auctionhouse.bypass.limit:
+    description: Bỏ qua giới hạn số listing
     default: op

@@ -4,14 +4,20 @@
   <modelVersion>4.0.0</modelVersion>
 
   <groupId>dev.ahs</groupId>
-  <artifactId>auctionhouse-survival</artifactId>
-  <version>1.1.0</version>
-  <name>AuctionHouse Survival</name>
+  <artifactId>zauctionhouse</artifactId>
+  <version>1.2.0</version>
+  <name>zauctionhouse</name>
   <description>GUI-first auction house for Paper 1.21+ with vanilla mineral currency.</description>
 
   <properties>
     <maven.compiler.release>21</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <!--
+      Compiled against Paper 1.21.1 API.
+      Paper is designed to be forward-compatible: a plugin compiled against
+      1.21 API loads and runs correctly on any newer Paper server (e.g. 1.26.2).
+      The api-version field in plugin.yml enforces the minimum server version.
+    -->
     <paper.version>1.21.1-R0.1-SNAPSHOT</paper.version>
     <sqlite.version>3.46.1.0</sqlite.version>
     <!-- 8.x does NOT bundle Protobuf — saves ~1.6 MB over 9.x -->
@@ -43,7 +49,6 @@
       <groupId>com.mysql</groupId>
       <artifactId>mysql-connector-j</artifactId>
       <version>${mysql.version}</version>
-      <!-- exclude the protobuf transitive pulled by mysql 8+ X-Protocol support -->
       <exclusions>
         <exclusion>
           <groupId>com.google.protobuf</groupId>
@@ -54,6 +59,7 @@
   </dependencies>
 
   <build>
+    <finalName>zauctionhouse-${project.version}</finalName>
     <plugins>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
@@ -84,7 +90,8 @@
                   </excludes>
                 </filter>
 
-                <!-- SQLite JDBC: strip every platform except Linux glibc (x86_64 + aarch64) -->
+                <!-- SQLite JDBC: strip every platform except Linux glibc (x86_64 + aarch64).
+                     Paper servers run on Linux; Windows/Mac/ARM natives are dead weight. -->
                 <filter>
                   <artifact>org.xerial:sqlite-jdbc</artifact>
                   <excludes>
@@ -95,11 +102,11 @@
                     <exclude>org/sqlite/native/Linux/x86/**</exclude>
                     <exclude>org/sqlite/native/Linux/arm/**</exclude>
                     <exclude>org/sqlite/native/FreeBSD/**</exclude>
-                    <!-- keep Linux/x86_64 and Linux/aarch64 for modern Paper servers -->
+                    <!-- keep Linux/x86_64 and Linux/aarch64 -->
                   </excludes>
                 </filter>
 
-                <!-- MySQL: drop protobuf / X-Protocol classes not needed for JDBC -->
+                <!-- MySQL: drop protobuf / X-Protocol classes — not used by JDBC -->
                 <filter>
                   <artifact>com.mysql:mysql-connector-j</artifact>
                   <excludes>

@@ -72,7 +72,7 @@ public final class AuctionHousePlugin extends JavaPlugin {
         getServer().getPluginManager().registerEvents(new PlayerListener(guiManager), this);
 
         auctionService.startExpiryTask();
-        getLogger().info("AuctionHouse Survival enabled.");
+        getLogger().info("zauctionhouse enabled.");
     }
 
     @Override
@@ -83,7 +83,7 @@ public final class AuctionHousePlugin extends JavaPlugin {
         if (databaseManager != null) {
             databaseManager.close();
         }
-        getLogger().info("AuctionHouse Survival disabled.");
+        getLogger().info("zauctionhouse disabled.");
     }
 
     private void registerCommands() {
