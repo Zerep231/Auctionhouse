@@ -1,0 +1,19 @@
+currencies:
+  - id: diamond
+    material: DIAMOND
+    name: "&bDiamond"
+  - id: emerald
+    material: EMERALD
+    name: "&aEmerald"
+  - id: gold
+    material: GOLD_INGOT
+    name: "&6Gold Ingot"
+  - id: iron
+    material: IRON_INGOT
+    name: "&fIron Ingot"
+  - id: coal
+    material: COAL
+    name: "&8Coal"
+  - id: netherite
+    material: NETHERITE_INGOT
+    name: "&7Netherite"

@@ -1,0 +1,71 @@
+package dev.ahs.database;
+
+import dev.ahs.AuctionHousePlugin;
+
+import java.io.File;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.sql.Statement;
+
+public final class SQLiteDatabaseProvider implements DatabaseProvider {
+    private final File file;
+    public SQLiteDatabaseProvider(AuctionHousePlugin plugin, String fileName) {
+        this.file = new File(plugin.getDataFolder(), fileName);
+        if (file.getParentFile() != null) file.getParentFile().mkdirs();
+    }
+
+    @Override
+    public Connection getConnection() throws SQLException {
+        return DriverManager.getConnection("jdbc:sqlite:" + file.getAbsolutePath());
+    }
+
+    @Override
+    public void initSchema(Connection c) throws SQLException {
+        try (Statement st = c.createStatement()) {
+            st.executeUpdate("""
+                CREATE TABLE IF NOT EXISTS listings(
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  owner_uuid TEXT NOT NULL,
+                  owner_name TEXT NOT NULL,
+                  item_blob TEXT NOT NULL,
+                  currency_id TEXT NOT NULL,
+                  price INTEGER NOT NULL,
+                  created_at INTEGER NOT NULL,
+                  expires_at INTEGER NOT NULL,
+                  status TEXT NOT NULL,
+                  buyer_uuid TEXT,
+                  sold_at INTEGER
+                )
+            """);
+            st.executeUpdate("CREATE INDEX IF NOT EXISTS idx_listings_status ON listings(status)");
+            st.executeUpdate("CREATE INDEX IF NOT EXISTS idx_listings_owner ON listings(owner_uuid)");
+            st.executeUpdate("""
+                CREATE TABLE IF NOT EXISTS deliveries(
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  owner_uuid TEXT NOT NULL,
+                  type TEXT NOT NULL,
+                  item_blob TEXT,
+                  currency_id TEXT,
+                  amount INTEGER,
+                  source_listing_id INTEGER,
+                  reason TEXT,
+                  created_at INTEGER NOT NULL,
+                  claimed INTEGER NOT NULL DEFAULT 0,
+                  claimed_at INTEGER
+                )
+            """);
+            st.executeUpdate("CREATE INDEX IF NOT EXISTS idx_deliveries_owner ON deliveries(owner_uuid)");
+            st.executeUpdate("CREATE INDEX IF NOT EXISTS idx_deliveries_claimed ON deliveries(claimed)");
+            st.executeUpdate("""
+                CREATE TABLE IF NOT EXISTS settings(
+                  k TEXT PRIMARY KEY,
+                  v TEXT
+                )
+            """);
+        }
+    }
+
+    @Override public String type() { return "sqlite"; }
+    @Override public void close() {}
+}

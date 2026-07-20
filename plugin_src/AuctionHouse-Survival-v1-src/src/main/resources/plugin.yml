@@ -1,0 +1,45 @@
+name: AuctionHouseSurvival
+version: 1.0.0
+main: dev.ahs.AuctionHousePlugin
+api-version: "1.21"
+author: OpenAI
+description: GUI-first auction house with mineral currency.
+commands:
+  ah:
+    description: Main auction house command
+    usage: /ah
+    aliases: [auction, auctionhouse]
+  claim:
+    description: Claim auction deliveries
+    usage: /claim [all]
+permissions:
+  auctionhouse.use:
+    default: true
+  auctionhouse.sell:
+    default: true
+  auctionhouse.buy:
+    default: true
+  auctionhouse.mine:
+    default: true
+  auctionhouse.claim:
+    default: true
+  auctionhouse.claimall:
+    default: true
+  auctionhouse.admin:
+    default: op
+  auctionhouse.reload:
+    default: op
+  auctionhouse.backup:
+    default: op
+  auctionhouse.cleanup:
+    default: op
+  auctionhouse.debug:
+    default: op
+  auctionhouse.inspect:
+    default: op
+  auctionhouse.bypass.cooldown:
+    default: op
+  auctionhouse.bypass.blacklist:
+    default: op
+  auctionhouse.bypass.limit:
+    default: op

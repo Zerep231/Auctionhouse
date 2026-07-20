@@ -1,0 +1,30 @@
+language: vi_VN
+page-size: 21
+listing-expire-hours: 48
+sell-cooldown-seconds: 15
+debug: false
+
+database:
+  type: sqlite # sqlite or mysql
+  sqlite-file: data.db
+  mysql:
+    host: localhost
+    port: 3306
+    database: auctionhouse
+    username: root
+    password: ""
+    use-ssl: false
+
+gui:
+  use-close-button: true
+  use-back-button: true
+  sell-max-price: 2147483647
+  price-step-small: 1
+  price-step-large: 10
+  browse-columns: 7
+
+sounds:
+  click: UI_BUTTON_CLICK
+  success: ENTITY_EXPERIENCE_ORB_PICKUP
+  error: ENTITY_VILLAGER_NO
+  confirm: ENTITY_VILLAGER_YES

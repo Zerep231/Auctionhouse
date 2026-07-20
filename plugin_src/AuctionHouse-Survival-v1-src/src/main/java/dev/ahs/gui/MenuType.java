@@ -1,0 +1,5 @@
+package dev.ahs.gui;
+
+public enum MenuType {
+    BROWSE, PREVIEW, SELL_PLACE, SELL_CURRENCY, SELL_PRICE, SELL_CONFIRM, MINE, MINE_DETAIL, CLAIM, ADMIN
+}
