@@ -13,6 +13,8 @@ import dev.ahs.listener.PlayerListener;
 import dev.ahs.repository.AuctionRepository;
 import dev.ahs.service.AdminService;
 import dev.ahs.service.AuctionService;
+import dev.ahs.util.AuctionCache;
+import dev.ahs.util.AuditLogger;
 import org.bukkit.command.PluginCommand;
 import org.bukkit.plugin.java.JavaPlugin;
 
@@ -21,19 +23,19 @@ import java.util.Objects;
 public final class AuctionHousePlugin extends JavaPlugin {
     private static AuctionHousePlugin instance;
 
-    private ConfigManager configManager;
-    private LanguageManager languageManager;
+    private ConfigManager    configManager;
+    private LanguageManager  languageManager;
     private CurrencyRegistry currencyRegistry;
     private BlacklistManager blacklistManager;
-    private DatabaseManager databaseManager;
+    private DatabaseManager  databaseManager;
     private AuctionRepository auctionRepository;
-    private AuctionService auctionService;
-    private AdminService adminService;
-    private GuiManager guiManager;
+    private AuctionService   auctionService;
+    private AdminService     adminService;
+    private GuiManager       guiManager;
+    private AuctionCache     cache;
+    private AuditLogger      auditLogger;
 
-    public static AuctionHousePlugin get() {
-        return instance;
-    }
+    public static AuctionHousePlugin get() { return instance; }
 
     @Override
     public void onEnable() {
@@ -46,69 +48,66 @@ public final class AuctionHousePlugin extends JavaPlugin {
         saveDefaultResource("lang/vi_VN.yml");
         saveDefaultResource("lang/en_US.yml");
 
-        configManager = new ConfigManager(this);
-        configManager.reload();
+        configManager    = new ConfigManager(this);    configManager.reload();
+        languageManager  = new LanguageManager(this);  languageManager.reload();
+        currencyRegistry = new CurrencyRegistry(this); currencyRegistry.reload();
+        blacklistManager = new BlacklistManager(this); blacklistManager.reload();
 
-        languageManager = new LanguageManager(this);
-        languageManager.reload();
-
-        currencyRegistry = new CurrencyRegistry(this);
-        currencyRegistry.reload();
-
-        blacklistManager = new BlacklistManager(this);
-        blacklistManager.reload();
+        cache       = new AuctionCache();
+        auditLogger = new AuditLogger(this);
 
         databaseManager = new DatabaseManager(this);
         databaseManager.connect();
         databaseManager.createSchema();
 
         auctionRepository = new AuctionRepository(this, databaseManager);
-        auctionService = new AuctionService(this, auctionRepository, currencyRegistry, blacklistManager, languageManager);
-        adminService = new AdminService(this, databaseManager, auctionRepository, languageManager);
-        guiManager = new GuiManager(this, auctionService, adminService, currencyRegistry, languageManager, configManager);
+        auctionService    = new AuctionService(this, auctionRepository, currencyRegistry,
+                                               blacklistManager, languageManager, cache, auditLogger);
+        adminService      = new AdminService(this, databaseManager, auctionRepository, languageManager);
+        guiManager        = new GuiManager(this, auctionService, adminService,
+                                           currencyRegistry, languageManager, configManager);
 
         registerCommands();
         getServer().getPluginManager().registerEvents(new GuiListener(guiManager), this);
         getServer().getPluginManager().registerEvents(new PlayerListener(guiManager), this);
 
+        // Fix #1 — task handle stored for cancellation.
         auctionService.startExpiryTask();
         getLogger().info("zauctionhouse enabled.");
     }
 
     @Override
     public void onDisable() {
-        if (guiManager != null) {
-            guiManager.closeAll();
-        }
-        if (databaseManager != null) {
-            databaseManager.close();
-        }
+        // Fix #1 — cancel the expiry scheduler before shutting down.
+        if (auctionService != null) auctionService.stopExpiryTask();
+        if (guiManager    != null) guiManager.closeAll();
+        if (databaseManager != null) databaseManager.close();
         getLogger().info("zauctionhouse disabled.");
     }
 
     private void registerCommands() {
-        Objects.requireNonNull(getCommand("ah")).setExecutor(new AHCommand(guiManager, auctionService, adminService, configManager, languageManager));
-        Objects.requireNonNull(getCommand("ah")).setTabCompleter(new AHCommand(guiManager, auctionService, adminService, configManager, languageManager));
-        Objects.requireNonNull(getCommand("claim")).setExecutor(new ClaimCommand(guiManager, auctionService, languageManager));
-        Objects.requireNonNull(getCommand("claim")).setTabCompleter(new ClaimCommand(guiManager, auctionService, languageManager));
+        AHCommand ah = new AHCommand(guiManager, auctionService, adminService, configManager, languageManager);
+        Objects.requireNonNull(getCommand("ah")).setExecutor(ah);
+        Objects.requireNonNull(getCommand("ah")).setTabCompleter(ah);
+        ClaimCommand claim = new ClaimCommand(guiManager, auctionService, languageManager);
+        Objects.requireNonNull(getCommand("claim")).setExecutor(claim);
+        Objects.requireNonNull(getCommand("claim")).setTabCompleter(claim);
     }
 
     private void saveDefaultResource(String path) {
-        if (!getDataFolder().exists()) {
-            getDataFolder().mkdirs();
-        }
-        if (!new java.io.File(getDataFolder(), path).exists()) {
-            saveResource(path, false);
-        }
+        if (!getDataFolder().exists()) getDataFolder().mkdirs();
+        if (!new java.io.File(getDataFolder(), path).exists()) saveResource(path, false);
     }
 
-    public ConfigManager configManager() { return configManager; }
-    public LanguageManager languageManager() { return languageManager; }
-    public CurrencyRegistry currencyRegistry() { return currencyRegistry; }
-    public BlacklistManager blacklistManager() { return blacklistManager; }
-    public DatabaseManager databaseManager() { return databaseManager; }
-    public AuctionRepository auctionRepository() { return auctionRepository; }
-    public AuctionService auctionService() { return auctionService; }
-    public AdminService adminService() { return adminService; }
-    public GuiManager guiManager() { return guiManager; }
+    public ConfigManager    configManager()     { return configManager; }
+    public LanguageManager  languageManager()   { return languageManager; }
+    public CurrencyRegistry currencyRegistry()  { return currencyRegistry; }
+    public BlacklistManager blacklistManager()  { return blacklistManager; }
+    public DatabaseManager  databaseManager()   { return databaseManager; }
+    public AuctionRepository auctionRepository(){ return auctionRepository; }
+    public AuctionService   auctionService()    { return auctionService; }
+    public AdminService     adminService()      { return adminService; }
+    public GuiManager       guiManager()        { return guiManager; }
+    public AuctionCache     cache()             { return cache; }
+    public AuditLogger      auditLogger()       { return auditLogger; }
 }

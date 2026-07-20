@@ -61,6 +61,8 @@ public final class AdminService {
             plugin.languageManager().reload();
             plugin.currencyRegistry().reload();
             plugin.blacklistManager().reload();
+            // Fix #6 — flush cache on reload so stale data is not served.
+            plugin.cache().invalidateAll();
         });
     }
 }

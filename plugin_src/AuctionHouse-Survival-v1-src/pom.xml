@@ -5,7 +5,7 @@
 
   <groupId>dev.ahs</groupId>
   <artifactId>zauctionhouse</artifactId>
-  <version>1.2.2</version>
+  <version>1.2.3</version>
   <name>zauctionhouse</name>
   <description>GUI-first auction house for Paper 1.21+ with vanilla mineral currency.</description>
 

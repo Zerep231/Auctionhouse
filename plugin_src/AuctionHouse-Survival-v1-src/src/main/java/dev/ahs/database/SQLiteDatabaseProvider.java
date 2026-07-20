@@ -8,8 +8,19 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
 
+/**
+ * SQLite provider.
+ *
+ * Fix #3 — PRAGMAs applied on every new connection:
+ *   • journal_mode=WAL   — concurrent readers don't block writers
+ *   • synchronous=NORMAL — safe durability without fsync on every write
+ *   • foreign_keys=ON    — enforce FK constraints at the SQLite level
+ *   • busy_timeout=5000  — wait up to 5 s before throwing SQLITE_BUSY,
+ *                          replacing the need for a JVM-level global lock
+ */
 public final class SQLiteDatabaseProvider implements DatabaseProvider {
     private final File file;
+
     public SQLiteDatabaseProvider(AuctionHousePlugin plugin, String fileName) {
         this.file = new File(plugin.getDataFolder(), fileName);
         if (file.getParentFile() != null) file.getParentFile().mkdirs();
@@ -17,7 +28,19 @@ public final class SQLiteDatabaseProvider implements DatabaseProvider {
 
     @Override
     public Connection getConnection() throws SQLException {
-        return DriverManager.getConnection("jdbc:sqlite:" + file.getAbsolutePath());
+        Connection c = DriverManager.getConnection("jdbc:sqlite:" + file.getAbsolutePath());
+        applyPragmas(c);
+        return c;
+    }
+
+    /** Apply performance & correctness PRAGMAs. Called for every new connection. */
+    private void applyPragmas(Connection c) throws SQLException {
+        try (Statement st = c.createStatement()) {
+            st.execute("PRAGMA journal_mode=WAL");
+            st.execute("PRAGMA synchronous=NORMAL");
+            st.execute("PRAGMA foreign_keys=ON");
+            st.execute("PRAGMA busy_timeout=5000");
+        }
     }
 
     @Override
@@ -39,7 +62,7 @@ public final class SQLiteDatabaseProvider implements DatabaseProvider {
                 )
             """);
             st.executeUpdate("CREATE INDEX IF NOT EXISTS idx_listings_status ON listings(status)");
-            st.executeUpdate("CREATE INDEX IF NOT EXISTS idx_listings_owner ON listings(owner_uuid)");
+            st.executeUpdate("CREATE INDEX IF NOT EXISTS idx_listings_owner  ON listings(owner_uuid)");
             st.executeUpdate("""
                 CREATE TABLE IF NOT EXISTS deliveries(
                   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -55,7 +78,7 @@ public final class SQLiteDatabaseProvider implements DatabaseProvider {
                   claimed_at INTEGER
                 )
             """);
-            st.executeUpdate("CREATE INDEX IF NOT EXISTS idx_deliveries_owner ON deliveries(owner_uuid)");
+            st.executeUpdate("CREATE INDEX IF NOT EXISTS idx_deliveries_owner   ON deliveries(owner_uuid)");
             st.executeUpdate("CREATE INDEX IF NOT EXISTS idx_deliveries_claimed ON deliveries(claimed)");
             st.executeUpdate("""
                 CREATE TABLE IF NOT EXISTS settings(
@@ -66,6 +89,6 @@ public final class SQLiteDatabaseProvider implements DatabaseProvider {
         }
     }
 
-    @Override public String type() { return "sqlite"; }
-    @Override public void close() {}
+    @Override public String type()  { return "sqlite"; }
+    @Override public void   close() { /* SQLite file; nothing to close globally */ }
 }

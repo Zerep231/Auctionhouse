@@ -5,12 +5,25 @@ import org.bukkit.configuration.ConfigurationSection;
 
 import java.sql.Connection;
 import java.sql.SQLException;
-import java.util.concurrent.Callable;
 
+/**
+ * Thin wrapper that selects the right DatabaseProvider and exposes
+ * withConnection / transaction helpers.
+ *
+ * Fix #2 — exceptions are now logged with the root cause before being
+ *           re-thrown as AuctionDatabaseException so callers can catch them
+ *           specifically and the console shows a useful message.
+ *
+ * Fix #4 — global synchronized(txLock) removed.
+ *           • SQLite: WAL mode (set in SQLiteDatabaseProvider) allows
+ *             concurrent readers; writers are serialised by SQLite itself via
+ *             busy_timeout, so a JVM-level lock is redundant and harmful.
+ *           • MySQL: each JDBC connection has its own transaction scope;
+ *             a JVM lock would serialise all concurrent players unnecessarily.
+ */
 public final class DatabaseManager {
     private final AuctionHousePlugin plugin;
     private DatabaseProvider provider;
-    private final Object txLock = new Object();
 
     public DatabaseManager(AuctionHousePlugin plugin) {
         this.plugin = plugin;
@@ -18,7 +31,7 @@ public final class DatabaseManager {
 
     public void connect() {
         ConfigurationSection db = plugin.getConfig().getConfigurationSection("database");
-        if (db == null) throw new IllegalStateException("Missing database section");
+        if (db == null) throw new IllegalStateException("Missing [database] section in config.yml");
         String type = db.getString("type", "sqlite");
         if ("mysql".equalsIgnoreCase(type)) {
             ConfigurationSection mysql = db.getConfigurationSection("mysql");
@@ -43,42 +56,54 @@ public final class DatabaseManager {
         });
     }
 
+    /**
+     * Acquire a connection, run {@code fn}, close the connection.
+     * Throws {@link AuctionDatabaseException} on failure (logged first).
+     */
     public <T> T withConnection(SqlFunction<Connection, T> fn) {
         try (Connection c = provider.getConnection()) {
             return fn.apply(c);
+        } catch (AuctionDatabaseException e) {
+            throw e; // already logged by inner call
         } catch (Exception e) {
-            throw new RuntimeException(e);
+            plugin.getLogger().severe("[zauctionhouse] Database error: " + e.getMessage());
+            if (plugin.getConfig().getBoolean("debug", false)) e.printStackTrace();
+            throw new AuctionDatabaseException("Database operation failed: " + e.getMessage(), e);
         }
     }
 
+    /**
+     * Acquire a connection, disable autoCommit, run {@code fn}, commit.
+     * Rolls back and throws {@link AuctionDatabaseException} on failure.
+     * No global JVM lock — see class-level Javadoc.
+     */
     public <T> T transaction(SqlFunction<Connection, T> fn) {
-        synchronized (txLock) {
-            try (Connection c = provider.getConnection()) {
-                boolean old = c.getAutoCommit();
-                c.setAutoCommit(false);
-                try {
-                    T result = fn.apply(c);
-                    c.commit();
-                    return result;
-                } catch (Exception e) {
-                    try { c.rollback(); } catch (SQLException ignored) {}
-                    throw new RuntimeException(e);
-                } finally {
-                    c.setAutoCommit(old);
-                }
+        try (Connection c = provider.getConnection()) {
+            boolean prev = c.getAutoCommit();
+            c.setAutoCommit(false);
+            try {
+                T result = fn.apply(c);
+                c.commit();
+                return result;
             } catch (Exception e) {
-                throw new RuntimeException(e);
+                try { c.rollback(); } catch (SQLException ignored) {}
+                plugin.getLogger().severe("[zauctionhouse] Transaction rolled back: " + e.getMessage());
+                if (plugin.getConfig().getBoolean("debug", false)) e.printStackTrace();
+                throw new AuctionDatabaseException("Transaction failed: " + e.getMessage(), e);
+            } finally {
+                try { c.setAutoCommit(prev); } catch (SQLException ignored) {}
             }
+        } catch (AuctionDatabaseException e) {
+            throw e;
+        } catch (Exception e) {
+            plugin.getLogger().severe("[zauctionhouse] Could not open connection for transaction: " + e.getMessage());
+            throw new AuctionDatabaseException("Could not open connection: " + e.getMessage(), e);
         }
     }
 
-    public String type() {
-        return provider == null ? "unknown" : provider.type();
-    }
+    public String type() { return provider == null ? "unknown" : provider.type(); }
 
-    public void close() {
-        if (provider != null) provider.close();
-    }
+    public void close() { if (provider != null) provider.close(); }
 
     @FunctionalInterface
     public interface SqlFunction<T, R> {

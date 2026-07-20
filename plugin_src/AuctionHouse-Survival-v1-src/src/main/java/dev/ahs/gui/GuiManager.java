@@ -59,9 +59,20 @@ public final class GuiManager {
         return sessions.computeIfAbsent(player.getUniqueId(), GuiSession::new);
     }
 
-    /** Close all open GUIs and wipe the session map (called on plugin disable). */
+    /**
+     * Close all open GUIs and wipe the session map (called on plugin disable).
+     * Fix #7 — return any staged sell item before clearing the session so
+     * players never lose an item when the server shuts down mid-sell flow.
+     */
     public void closeAll() {
         for (Player player : Bukkit.getOnlinePlayers()) {
+            GuiSession session = sessions.get(player.getUniqueId());
+            if (session != null && session.sellItem != null) {
+                if (!player.getInventory().addItem(session.sellItem.clone()).isEmpty()) {
+                    player.getWorld().dropItemNaturally(player.getLocation(), session.sellItem.clone());
+                }
+                session.sellItem = null;
+            }
             player.closeInventory();
         }
         sessions.clear();
@@ -237,6 +248,20 @@ public final class GuiManager {
         inv.setItem(config.gui().getInt("slots.price.back",   45), GuiItems.button(Material.BARRIER, lang.raw("sell.back")));
         inv.setItem(config.gui().getInt("slots.price.confirm",53), GuiItems.button(Material.EMERALD_BLOCK, lang.raw("sell.confirm")));
         openInventory(player, session(player), inv);
+    }
+
+    /**
+     * Fix #5 — update only the price-display slot instead of reopening the
+     * entire inventory, eliminating the flicker caused by a full GUI rebuild.
+     * Called from GuiListener after each +/- button click.
+     */
+    public void updatePriceDisplay(Player player) {
+        org.bukkit.inventory.InventoryView view = player.getOpenInventory();
+        org.bukkit.inventory.Inventory top = view.getTopInventory();
+        if (!(top.getHolder() instanceof MenuHolder holder) || holder.type() != MenuType.SELL_PRICE) return;
+        GuiSession session = session(player);
+        top.setItem(config.gui().getInt("slots.price.display", 22),
+                GuiItems.button(Material.PAPER, lang.raw("sell.current-price"), "&7" + session.sellPrice));
     }
 
     public void openSellConfirm(Player player) {

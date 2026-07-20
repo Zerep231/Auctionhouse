@@ -242,7 +242,8 @@ public final class GuiListener implements Listener {
         } else {
             return;
         }
-        gui.openSellPrice(player);
+        // Fix #5 — update only the display slot; avoids full-inventory reopen flicker.
+        gui.updatePriceDisplay(player);
     }
 
     // ── Sell – Confirm ───────────────────────────────────────────────────────
