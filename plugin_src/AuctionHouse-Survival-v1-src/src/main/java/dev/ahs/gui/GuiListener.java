@@ -224,6 +224,7 @@ public final class GuiListener implements Listener {
         else if (raw == guiCfg().getInt("slots.price.down-1",  21)) session.sellPrice = Math.max(1, session.sellPrice - 1);
         else if (raw == guiCfg().getInt("slots.price.up-1",   23))  session.sellPrice = Math.min(maxPrice, session.sellPrice + 1);
         else if (raw == guiCfg().getInt("slots.price.up-10",  25))  session.sellPrice = Math.min(maxPrice, session.sellPrice + 10);
+        else if (raw == guiCfg().getInt("slots.price.up-64",  26))  session.sellPrice = Math.min(maxPrice, session.sellPrice + 64);
         else if (raw == guiCfg().getInt("slots.price.back",   45)) { gui.openSellCurrency(player); return; }
         else if (raw == guiCfg().getInt("slots.price.confirm",53)) {
             if (session.sellItem == null) { player.sendMessage(lang().compMsg("no-item",       null)); return; }

@@ -232,6 +232,7 @@ public final class GuiManager {
                 lang.raw("sell.current-price"), "&7" + session.sellPrice));
         inv.setItem(config.gui().getInt("slots.price.up-1",   23), GuiItems.button(Material.LIME_DYE,  "&a+1"));
         inv.setItem(config.gui().getInt("slots.price.up-10",  25), GuiItems.button(Material.LIME_WOOL, "&a+10"));
+        inv.setItem(config.gui().getInt("slots.price.up-64",  26), GuiItems.button(Material.GREEN_WOOL, "&a+64"));
         inv.setItem(config.gui().getInt("slots.price.back",   45), GuiItems.button(Material.BARRIER, lang.raw("sell.back")));
         inv.setItem(config.gui().getInt("slots.price.confirm",53), GuiItems.button(Material.EMERALD_BLOCK, lang.raw("sell.confirm")));
         openInventory(player, session(player), inv);

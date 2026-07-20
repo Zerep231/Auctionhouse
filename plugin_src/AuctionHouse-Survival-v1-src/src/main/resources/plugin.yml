@@ -1,5 +1,5 @@
 name: zauctionhouse
-version: 1.2.0
+version: 1.2.1
 main: dev.ahs.AuctionHousePlugin
 api-version: "1.21"
 author: Zerep231
