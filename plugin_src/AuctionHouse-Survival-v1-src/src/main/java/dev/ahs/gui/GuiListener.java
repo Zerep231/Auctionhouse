@@ -220,7 +220,8 @@ public final class GuiListener implements Listener {
 
     private void handleSellPrice(Player player, GuiSession session, int raw) {
         int maxPrice = AuctionHousePlugin.get().getConfig().getInt("gui.sell-max-price", Integer.MAX_VALUE);
-        if      (raw == guiCfg().getInt("slots.price.down-10", 19)) session.sellPrice = Math.max(1, session.sellPrice - 10);
+        if      (raw == guiCfg().getInt("slots.price.down-64", 18)) session.sellPrice = Math.max(1, session.sellPrice - 64);
+        else if (raw == guiCfg().getInt("slots.price.down-10", 19)) session.sellPrice = Math.max(1, session.sellPrice - 10);
         else if (raw == guiCfg().getInt("slots.price.down-1",  21)) session.sellPrice = Math.max(1, session.sellPrice - 1);
         else if (raw == guiCfg().getInt("slots.price.up-1",   23))  session.sellPrice = Math.min(maxPrice, session.sellPrice + 1);
         else if (raw == guiCfg().getInt("slots.price.up-10",  25))  session.sellPrice = Math.min(maxPrice, session.sellPrice + 10);

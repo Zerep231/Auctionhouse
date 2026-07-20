@@ -226,6 +226,7 @@ public final class GuiManager {
         inv.setItem(13, session.sellItem == null
                 ? GuiItems.button(Material.BARRIER, "&cNo Item")
                 : session.sellItem.clone());
+        inv.setItem(config.gui().getInt("slots.price.down-64", 18), GuiItems.button(Material.RED_CONCRETE, "&c-64"));
         inv.setItem(config.gui().getInt("slots.price.down-10", 19), GuiItems.button(Material.RED_WOOL,  "&c-10"));
         inv.setItem(config.gui().getInt("slots.price.down-1",  21), GuiItems.button(Material.RED_DYE,   "&c-1"));
         inv.setItem(config.gui().getInt("slots.price.display", 22), GuiItems.button(Material.PAPER,
