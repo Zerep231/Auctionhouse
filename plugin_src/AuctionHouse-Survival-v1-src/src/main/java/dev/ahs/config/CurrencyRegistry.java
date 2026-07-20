@@ -22,7 +22,7 @@ public final class CurrencyRegistry {
         for (var o : cfg.getMapList("currencies")) {
             String id = String.valueOf(o.get("id"));
             String mat = String.valueOf(o.get("material"));
-            String name = String.valueOf(o.getOrDefault("name", id));
+            String name = o.containsKey("name") ? String.valueOf(o.get("name")) : id;
             Material material = Material.matchMaterial(mat);
             if (id != null && material != null) {
                 currencies.put(id.toLowerCase(Locale.ROOT), new CurrencyDefinition(id.toLowerCase(Locale.ROOT), material, name));
