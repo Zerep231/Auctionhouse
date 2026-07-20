@@ -5,7 +5,7 @@
 
   <groupId>dev.ahs</groupId>
   <artifactId>auctionhouse-survival</artifactId>
-  <version>1.0.0</version>
+  <version>1.1.0</version>
   <name>AuctionHouse Survival</name>
   <description>GUI-first auction house for Paper 1.21+ with vanilla mineral currency.</description>
 
@@ -14,7 +14,8 @@
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <paper.version>1.21.1-R0.1-SNAPSHOT</paper.version>
     <sqlite.version>3.46.1.0</sqlite.version>
-    <mysql.version>9.0.0</mysql.version>
+    <!-- 8.x does NOT bundle Protobuf — saves ~1.6 MB over 9.x -->
+    <mysql.version>8.0.33</mysql.version>
   </properties>
 
   <repositories>
@@ -42,6 +43,13 @@
       <groupId>com.mysql</groupId>
       <artifactId>mysql-connector-j</artifactId>
       <version>${mysql.version}</version>
+      <!-- exclude the protobuf transitive pulled by mysql 8+ X-Protocol support -->
+      <exclusions>
+        <exclusion>
+          <groupId>com.google.protobuf</groupId>
+          <artifactId>protobuf-java</artifactId>
+        </exclusion>
+      </exclusions>
     </dependency>
   </dependencies>
 
@@ -52,6 +60,7 @@
         <artifactId>maven-compiler-plugin</artifactId>
         <version>3.13.0</version>
       </plugin>
+
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-shade-plugin</artifactId>
@@ -59,24 +68,51 @@
         <executions>
           <execution>
             <phase>package</phase>
-            <goals>
-              <goal>shade</goal>
-            </goals>
+            <goals><goal>shade</goal></goals>
             <configuration>
               <createDependencyReducedPom>false</createDependencyReducedPom>
               <filters>
+                <!-- Strip signature files that break shaded jars -->
                 <filter>
                   <artifact>*:*</artifact>
                   <excludes>
                     <exclude>META-INF/*.SF</exclude>
                     <exclude>META-INF/*.DSA</exclude>
                     <exclude>META-INF/*.RSA</exclude>
+                    <exclude>META-INF/MANIFEST.MF</exclude>
+                    <exclude>module-info.class</exclude>
+                  </excludes>
+                </filter>
+
+                <!-- SQLite JDBC: strip every platform except Linux glibc (x86_64 + aarch64) -->
+                <filter>
+                  <artifact>org.xerial:sqlite-jdbc</artifact>
+                  <excludes>
+                    <exclude>org/sqlite/native/Windows/**</exclude>
+                    <exclude>org/sqlite/native/Mac/**</exclude>
+                    <exclude>org/sqlite/native/Linux-Android/**</exclude>
+                    <exclude>org/sqlite/native/Linux-Musl/**</exclude>
+                    <exclude>org/sqlite/native/Linux/x86/**</exclude>
+                    <exclude>org/sqlite/native/Linux/arm/**</exclude>
+                    <exclude>org/sqlite/native/FreeBSD/**</exclude>
+                    <!-- keep Linux/x86_64 and Linux/aarch64 for modern Paper servers -->
+                  </excludes>
+                </filter>
+
+                <!-- MySQL: drop protobuf / X-Protocol classes not needed for JDBC -->
+                <filter>
+                  <artifact>com.mysql:mysql-connector-j</artifact>
+                  <excludes>
+                    <exclude>com/google/protobuf/**</exclude>
+                    <exclude>com/mysql/cj/x/**</exclude>
+                    <exclude>com/mysql/cj/xdevapi/**</exclude>
                   </excludes>
                 </filter>
               </filters>
+
               <relocations>
                 <relocation>
-                  <pattern>org.xerial</pattern>
+                  <pattern>org.sqlite</pattern>
                   <shadedPattern>dev.ahs.libs.sqlite</shadedPattern>
                 </relocation>
                 <relocation>
