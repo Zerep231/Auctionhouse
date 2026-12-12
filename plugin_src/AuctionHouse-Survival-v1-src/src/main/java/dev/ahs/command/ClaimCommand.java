@@ -32,6 +32,10 @@ public final class ClaimCommand implements CommandExecutor, TabCompleter {
             sender.sendMessage(lang.color(lang.raw("player-only")));
             return true;
         }
+        if (!player.hasPermission("auctionhouse.claim")) {
+            player.sendMessage(lang.compMsg("no-permission", null));
+            return true;
+        }
         if (args.length > 0 && args[0].equalsIgnoreCase("all")) {
             claimAll(player);
             return true;
@@ -41,35 +45,11 @@ public final class ClaimCommand implements CommandExecutor, TabCompleter {
     }
 
     private void claimAll(Player player) {
-        service.loadClaimPageAsync(player, deliveries -> {
-            boolean any = false;
-            for (Delivery delivery : new ArrayList<>(deliveries)) {
-                ItemStack toGive;
-                if (delivery.type() == DeliveryType.ITEM) {
-                    if (delivery.item() == null) continue;   // guard: corrupted row
-                    toGive = delivery.item().clone();
-                } else {
-                    var def = service.currency(delivery.currencyId());
-                    if (def == null) continue;
-                    toGive = new ItemStack(def.material(), delivery.amount());
-                }
-                if (!InventoryUtil.canFit(player, toGive)) continue;
-
-                player.getInventory().addItem(toGive.clone());
-                final ItemStack refund = toGive.clone();
-                any = true;
-                service.claimDeliveryAsync(player, delivery, ok -> {
-                    if (!ok) player.getInventory().removeItem(refund);
-                });
-            }
-            if (!any) {
-                player.sendMessage(AuctionHousePlugin.get().languageManager().compMsg("claim-none", null));
-                gui.openClaim(player);
-                return;
-            }
-            player.sendMessage(AuctionHousePlugin.get().languageManager().compMsg("claim-success", Map.of("count", "all")));
-            org.bukkit.Bukkit.getScheduler().runTaskLater(AuctionHousePlugin.get(), () -> gui.openClaim(player), 5L);
-        });
+        if (!player.hasPermission("auctionhouse.claimall")) {
+            player.sendMessage(lang.compMsg("no-permission", null));
+            return;
+        }
+        service.loadClaimPageAsync(player, rows -> service.claim(player, rows, true, () -> {}));
     }
 
     @Override

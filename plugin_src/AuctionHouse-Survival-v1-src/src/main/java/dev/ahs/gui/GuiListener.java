@@ -21,6 +21,8 @@ import java.util.Map;
 
 public final class GuiListener implements Listener {
     private final GuiManager gui;
+    // Main thread only. Closing and reopening a menu cannot bypass an in-flight payment.
+    private final java.util.Set<java.util.UUID> pending = new java.util.HashSet<>();
 
     public GuiListener(GuiManager gui) {
         this.gui = gui;
@@ -33,21 +35,59 @@ public final class GuiListener implements Listener {
         if (!(top.getHolder() instanceof MenuHolder holder)) return;
 
         event.setCancelled(true);
-        GuiSession session = gui.session(player);
         int raw = event.getRawSlot();
-        ItemStack clicked = event.getCurrentItem();
+        if (raw < 0 || (event.getClick() != ClickType.LEFT && event.getClick() != ClickType.RIGHT)) return;
         boolean topClick = raw < top.getSize();
+        if (!topClick && holder.type() != MenuType.SELL_PLACE) return;
+        GuiSession session = gui.session(player);
+        int slot = event.getSlot();
+        ItemStack snapshot = event.getCurrentItem() == null ? null : event.getCurrentItem().clone();
+        long revision = session.revision;
+        // InventoryClickEvent cannot safely open a replacement inventory.
+        org.bukkit.Bukkit.getScheduler().runTask(AuctionHousePlugin.get(), () -> {
+            if (!gui.isCurrent(player, session, revision) || session.screen != holder.type()
+                    || player.getOpenInventory().getTopInventory().getHolder() != holder
+                    || pending.contains(player.getUniqueId())) return;
+            if (!topClick && !java.util.Objects.equals(snapshot, player.getInventory().getItem(slot))) return;
+            dispatch(player, session, holder, top, topClick, raw, slot, snapshot);
+        });
+    }
 
+    private void dispatch(Player player, GuiSession session, MenuHolder holder, Inventory top,
+                          boolean topClick, int raw, int slot, ItemStack clicked) {
+        String permission = switch (holder.type()) {
+            case SELL_PLACE, SELL_PRICE, SELL_CONFIRM, SELL_CURRENCY -> "sell";
+            case MINE, MINE_DETAIL, HISTORY -> "mine";
+            case ADMIN -> "admin";
+            case BROWSE, FILTER -> "use";
+            case CLAIM, CLAIM_DETAIL -> "claim";
+            case PREVIEW -> null;
+        };
+        if (permission != null && !allowed(player, permission)) return;
         switch (holder.type()) {
             case BROWSE        -> handleBrowse(player, session, raw);
             case PREVIEW       -> handlePreview(player, session, raw);
-            case SELL_PLACE    -> handleSellPlace(player, session, event, topClick, raw, clicked);
+            case SELL_PLACE    -> handleSellPlace(player, session, top, topClick, raw, slot, clicked);
             case SELL_CURRENCY -> handleSellCurrency(player, session, raw);
             case SELL_PRICE    -> handleSellPrice(player, session, raw);
             case SELL_CONFIRM  -> handleSellConfirm(player, session, raw);
             case MINE          -> handleMine(player, session, raw);
             case MINE_DETAIL   -> handleMineDetail(player, session, raw);
-            case CLAIM         -> handleClaim(player, session, raw);
+            case FILTER        -> handleFilter(player, session, raw);
+            case HISTORY       -> handleHistory(player, session, raw);
+            case CLAIM_DETAIL -> {
+                if (raw == 15) gui.openClaim(player);
+                else if (raw == 11 && session.selectedDelivery != null) {
+                    long revision = session.revision;
+                    gui.getService().claim(player, List.of(session.selectedDelivery), false, () -> {
+                        if (gui.isCurrent(player, session, revision)) gui.openClaim(player);
+                    });
+                }
+            }
+            case CLAIM         -> {
+                if (raw == guiCfg().getInt("slots.claim.history", 46)) gui.openHistory(player, 0);
+                else handleClaim(player, session, raw);
+            }
             case ADMIN         -> handleAdmin(player, raw);
         }
     }
@@ -64,27 +104,19 @@ public final class GuiListener implements Listener {
     @EventHandler
     public void onClose(InventoryCloseEvent event) {
         if (!(event.getPlayer() instanceof Player player)) return;
-        Inventory top = event.getView().getTopInventory();
-        if (!(top.getHolder() instanceof MenuHolder)) {
-            gui.clearSession(player);
-            return;
-        }
+        gui.handleClose(player);
+    }
 
-        GuiSession session = gui.session(player);
-        if (session.suppressCloseHandling) {
-            session.suppressCloseHandling = false;
-            return;
-        }
+    private boolean allowed(Player player, String node) {
+        if (player.hasPermission("auctionhouse." + node)) return true;
+        player.sendMessage(lang().compMsg("no-permission", null));
+        return false;
+    }
 
-        // Return any staged sell item so it is never lost on inventory close.
-        if (session.sellItem != null) {
-            if (!player.getInventory().addItem(session.sellItem.clone()).isEmpty()) {
-                player.getWorld().dropItemNaturally(player.getLocation(), session.sellItem.clone());
-            }
-            session.sellItem = null;
-        }
-        session.clearMaps();
-        gui.clearSession(player);
+    private void refund(Player player, ItemStack item) {
+        Player online = org.bukkit.Bukkit.getPlayer(player.getUniqueId());
+        if (online != null && online.isOnline()) GuiManager.giveOrDrop(online, item);
+        else gui.getService().refundOffline(player.getUniqueId(), item);
     }
 
     // ── Browse ───────────────────────────────────────────────────────────────
@@ -92,11 +124,16 @@ public final class GuiListener implements Listener {
     private void handleBrowse(Player player, GuiSession session, int raw) {
         if (session.browseSlots.containsKey(raw)) {
             gui.play(player, "click");
-            gui.openPreview(player, session.browseSlots.get(raw));
+            gui.openPreview(player, GuiManager.selectListing(player, session.browseSlots.get(raw)));
             return;
         }
         if      (raw == guiCfg().getInt("slots.browse.previous", 45)) gui.openBrowse(player, Math.max(0, session.page - 1));
-        else if (raw == guiCfg().getInt("slots.browse.next",     53)) gui.openBrowse(player, session.page + 1);
+        else if (raw == guiCfg().getInt("slots.browse.next",     53)) { if (session.page + 1 < session.totalPages) gui.openBrowse(player, session.page + 1); }
+        else if (raw == guiCfg().getInt("slots.browse.filter", 46)) gui.openFilter(player);
+        else if (raw == guiCfg().getInt("slots.browse.sort", 51)) {
+            session.browseSort = session.browseSort.next();
+            gui.openBrowse(player, 0);
+        }
         else if (raw == guiCfg().getInt("slots.browse.sell",     47)) gui.openSellPlace(player);
         else if (raw == guiCfg().getInt("slots.browse.mine",     48)) gui.openMine(player, 0);
         else if (raw == guiCfg().getInt("slots.browse.claim",    49)) gui.openClaim(player);
@@ -107,29 +144,52 @@ public final class GuiListener implements Listener {
 
     // ── Preview ──────────────────────────────────────────────────────────────
 
+    private void handleFilter(Player player, GuiSession session, int raw) {
+        if (raw == guiCfg().getInt("slots.filter.back", 45)) {
+            gui.openBrowse(player, session.page);
+            return;
+        }
+        if (raw == guiCfg().getInt("slots.filter.all", 22)) session.browseFilterCurrency = null;
+        else if (session.filterSlots.containsKey(raw)) session.browseFilterCurrency = session.filterSlots.get(raw);
+        else return;
+        gui.openBrowse(player, 0);
+    }
+
+    private void handleHistory(Player player, GuiSession session, int raw) {
+        if (raw == guiCfg().getInt("slots.history.previous", 45) && session.page > 0) {
+            gui.openHistory(player, session.page - 1);
+        } else if (raw == guiCfg().getInt("slots.history.next", 53) && session.page + 1 < session.totalPages) {
+            gui.openHistory(player, session.page + 1);
+        } else if (raw == guiCfg().getInt("slots.history.back", 48)) {
+            if (player.hasPermission("auctionhouse.claim")) gui.openClaim(player);
+            else gui.openMine(player, 0);
+        }
+    }
+
     private void handlePreview(Player player, GuiSession session, int raw) {
         if (raw == guiCfg().getInt("slots.preview.buy", 11) && session.selectedListing != null) {
             Listing listing = session.selectedListing;
+            if (!allowed(player, "buy")) return;
+            CurrencyDefinition currency = gui.getCurrencies().get(listing.currencyId());
+            if (listing.ownerUuid().equals(player.getUniqueId()) || listing.expiresAt() <= System.currentTimeMillis()
+                    || listing.price() <= 0 || currency == null) {
+                player.sendMessage(lang().compMsg("purchase-failed", null));
+                return;
+            }
             if (!gui.getService().takeCurrency(player, listing.currencyId(), listing.price())) {
-                player.sendMessage(lang().compMsg("no-currency", null));
+                player.sendMessage(lang().compMsg("insufficient-funds", Map.of("price", gui.getService().priceText(listing))));
                 gui.play(player, "error");
                 return;
             }
+            pending.add(player.getUniqueId());
+            long revision = session.revision;
             gui.getService().purchaseAsync(player, listing, ok -> {
-                if (ok) {
-                    player.sendMessage(lang().compMsg("purchase-success", null));
-                    gui.play(player, "success");
-                    gui.openBrowse(player, session.page);
-                } else {
-                    // Refund currency — purchase failed (e.g. already sold)
-                    CurrencyDefinition def = gui.getCurrencies().get(listing.currencyId());
-                    if (def != null) {
-                        player.getInventory().addItem(new ItemStack(def.material(), listing.price()));
-                    }
-                    player.sendMessage(lang().compMsg("purchase-failed", null));
-                    gui.play(player, "error");
-                    gui.openBrowse(player, session.page);
-                }
+                pending.remove(player.getUniqueId());
+                if (!ok) refund(player, new ItemStack(currency.material(), listing.price()));
+                if (!gui.isCurrent(player, session, revision)) return;
+                player.sendMessage(lang().compMsg(ok ? "purchase-success" : "purchase-failed", null));
+                gui.play(player, ok ? "success" : "error");
+                gui.openBrowse(player, session.page);
             });
             return;
         }
@@ -139,43 +199,29 @@ public final class GuiListener implements Listener {
     // ── Sell – Place ─────────────────────────────────────────────────────────
 
     private void handleSellPlace(Player player, GuiSession session,
-                                  InventoryClickEvent event, boolean topClick, int raw, ItemStack clicked) {
-        Inventory topInv = event.getView().getTopInventory();
-
-        // Slot 13 = item staging slot
-        if (topClick && raw == 13) {
-            ItemStack current = topInv.getItem(13);
-            if (event.getCursor() != null && !event.getCursor().getType().isAir()) {
-                session.sellItem = event.getCursor().clone();
-                event.setCursor(null);
-                topInv.setItem(13, session.sellItem.clone());
-                gui.play(player, "click");
-                return;
-            }
-            if (current != null && !current.getType().isAir() && current.getType() != Material.HOPPER) {
-                if (!player.getInventory().addItem(current.clone()).isEmpty()) {
-                    player.getWorld().dropItemNaturally(player.getLocation(), current.clone());
-                }
-                session.sellItem = null;
-                topInv.setItem(13, GuiItems.button(Material.HOPPER, "&ePlace Item",
+                                  Inventory topInv, boolean topClick, int raw, int slot, ItemStack clicked) {
+        int itemSlot = guiCfg().getInt("slots.sell.item", 13);
+        if (topClick && raw == itemSlot) {
+            // The icon is a copy. Only the escrow owns a returnable stack (including a real hopper).
+            if (session.sellItem != null) {
+                GuiManager.returnSellItem(player, session);
+                topInv.setItem(itemSlot, GuiItems.button(Material.HOPPER, "&ePlace Item",
                         gui.getLang().raw("sell.place-instruction")));
             }
             return;
         }
-
-        // Click from bottom inventory → pick up item for sell
-        if (!topClick && session.sellItem == null && clicked != null && !clicked.getType().isAir()) {
-            session.sellItem = clicked.clone();
-            if (event.getClickedInventory() != null) {
-                event.getClickedInventory().setItem(event.getSlot(), null);
-            }
-            topInv.setItem(13, session.sellItem.clone());
+        if (!topClick) {
+            if (session.sellItem != null || clicked == null || clicked.getType().isAir()
+                    || slot < 0 || slot >= player.getInventory().getStorageContents().length) return;
+            player.getInventory().setItem(slot, null);
+            session.sellItem = clicked;
+            topInv.setItem(itemSlot, clicked.clone());
             gui.play(player, "click");
             return;
         }
 
         if (raw == guiCfg().getInt("slots.sell.clear", 49)) {
-            returnSellItem(player, session);
+            GuiManager.returnSellItem(player, session);
             gui.openSellPlace(player);
             return;
         }
@@ -194,7 +240,7 @@ public final class GuiListener implements Listener {
             return;
         }
         if (raw == guiCfg().getInt("slots.sell.back", 48)) {
-            returnSellItem(player, session);
+            GuiManager.returnSellItem(player, session);
             gui.openBrowse(player, session.page);
         }
     }
@@ -219,13 +265,13 @@ public final class GuiListener implements Listener {
     // ── Sell – Price ─────────────────────────────────────────────────────────
 
     private void handleSellPrice(Player player, GuiSession session, int raw) {
-        int maxPrice = AuctionHousePlugin.get().getConfig().getInt("gui.sell-max-price", Integer.MAX_VALUE);
+        int maxPrice = Math.max(1, AuctionHousePlugin.get().getConfig().getInt("gui.sell-max-price", Integer.MAX_VALUE));
         if      (raw == guiCfg().getInt("slots.price.down-64", 18)) session.sellPrice = Math.max(1, session.sellPrice - 64);
         else if (raw == guiCfg().getInt("slots.price.down-10", 19)) session.sellPrice = Math.max(1, session.sellPrice - 10);
         else if (raw == guiCfg().getInt("slots.price.down-1",  21)) session.sellPrice = Math.max(1, session.sellPrice - 1);
-        else if (raw == guiCfg().getInt("slots.price.up-1",   23))  session.sellPrice = Math.min(maxPrice, session.sellPrice + 1);
-        else if (raw == guiCfg().getInt("slots.price.up-10",  25))  session.sellPrice = Math.min(maxPrice, session.sellPrice + 10);
-        else if (raw == guiCfg().getInt("slots.price.up-64",  26))  session.sellPrice = Math.min(maxPrice, session.sellPrice + 64);
+        else if (raw == guiCfg().getInt("slots.price.up-1",   23))  session.sellPrice = (int) Math.min(maxPrice, (long) session.sellPrice + 1);
+        else if (raw == guiCfg().getInt("slots.price.up-10",  25))  session.sellPrice = (int) Math.min(maxPrice, (long) session.sellPrice + 10);
+        else if (raw == guiCfg().getInt("slots.price.up-64",  26))  session.sellPrice = (int) Math.min(maxPrice, (long) session.sellPrice + 64);
         else if (raw == guiCfg().getInt("slots.price.back",   45)) { gui.openSellCurrency(player); return; }
         else if (raw == guiCfg().getInt("slots.price.confirm",53)) {
             if (session.sellItem == null) { player.sendMessage(lang().compMsg("no-item",       null)); return; }
@@ -233,7 +279,7 @@ public final class GuiListener implements Listener {
             if (session.sellPrice <= 0)  { player.sendMessage(lang().compMsg("invalid-price", null)); return; }
             long remain = gui.getService().sellCooldownRemaining(player);
             if (remain > 0 && !player.hasPermission("auctionhouse.bypass.cooldown")) {
-                player.sendMessage(lang().compMsg("cooldown", Map.of("time", String.valueOf(remain / 1000L))));
+                player.sendMessage(lang().compMsg("cooldown", Map.of("time", String.valueOf((remain + 999) / 1000L))));
                 gui.play(player, "error");
                 return;
             }
@@ -255,26 +301,45 @@ public final class GuiListener implements Listener {
                 player.sendMessage(lang().compMsg("no-item", null));
                 return;
             }
+            if (!gui.getService().isSellAllowed(player, item)) {
+                player.sendMessage(lang().compMsg("blacklist", null));
+                return;
+            }
+            if (session.sellCurrencyId == null || gui.getCurrencies().get(session.sellCurrencyId) == null) {
+                player.sendMessage(lang().compMsg("no-currency", null));
+                return;
+            }
+            if (session.sellPrice <= 0 || session.sellPrice > AuctionHousePlugin.get().getConfig()
+                    .getInt("gui.sell-max-price", Integer.MAX_VALUE)) {
+                player.sendMessage(lang().compMsg("invalid-price", null));
+                return;
+            }
+            long remaining = gui.getService().sellCooldownRemaining(player);
+            if (remaining > 0) {
+                player.sendMessage(lang().compMsg("cooldown", Map.of("time", String.valueOf((remaining + 999) / 1000))));
+                return;
+            }
+            session.sellItem = null; // Transfer ownership before dispatch, even if the GUI is closed immediately.
+            pending.add(player.getUniqueId());
+            long revision = session.revision;
             gui.getService().createListingAsync(player, item, session.sellCurrencyId, session.sellPrice, id -> {
-                if (id > 0) {
-                    session.sellItem = null;
-                    player.sendMessage(lang().compMsg("listing-created", null));
-                    gui.play(player, "success");
-                    gui.openBrowse(player, 0);
+                pending.remove(player.getUniqueId());
+                if (id <= 0) refund(player, item);
+                if (!gui.isCurrent(player, session, revision)) return;
+                if (id == 0) {
+                    int limit = AuctionHousePlugin.get().getConfig().getInt("max-listings-per-player", 10);
+                    player.sendMessage(lang().compMsg("listing-limit-reached", Map.of("limit", String.valueOf(limit))));
                 } else {
-                    session.sellItem = null;
-                    if (!player.getInventory().addItem(item.clone()).isEmpty()) {
-                        player.getWorld().dropItemNaturally(player.getLocation(), item.clone());
-                    }
-                    player.sendMessage(lang().compMsg("purchase-failed", null));
-                    gui.play(player, "error");
-                    gui.openSellPlace(player);
+                    player.sendMessage(lang().compMsg(id > 0 ? "listing-created" : "transaction-error", null));
                 }
+                gui.play(player, id > 0 ? "success" : "error");
+                if (id > 0) gui.openBrowse(player, 0);
+                else gui.openSellPlace(player);
             });
             return;
         }
         if (raw == 15) { // Cancel
-            returnSellItem(player, session);
+            GuiManager.returnSellItem(player, session);
             gui.openBrowse(player, session.page);
         }
     }
@@ -285,7 +350,7 @@ public final class GuiListener implements Listener {
         Listing selected = session.mineSlots.get(raw);
         if (selected != null) { gui.openMineDetail(player, selected); return; }
         if      (raw == guiCfg().getInt("slots.mine.previous", 45)) gui.openMine(player, Math.max(0, session.page - 1));
-        else if (raw == guiCfg().getInt("slots.mine.next",     53)) gui.openMine(player, session.page + 1);
+        else if (raw == guiCfg().getInt("slots.mine.next",     53)) { if (session.page + 1 < session.totalPages) gui.openMine(player, session.page + 1); }
         else if (raw == guiCfg().getInt("slots.mine.refresh",  50)) gui.openMine(player, session.page);
         else if (raw == guiCfg().getInt("slots.mine.back",     48)) gui.openBrowse(player, 0);
     }
@@ -294,7 +359,9 @@ public final class GuiListener implements Listener {
 
     private void handleMineDetail(Player player, GuiSession session, int raw) {
         if (raw == guiCfg().getInt("slots.mine-detail.remove", 11) && session.selectedListing != null) {
+            long revision = session.revision;
             gui.getService().cancelListingAsync(player, session.selectedListing, ok -> {
+                if (!gui.isCurrent(player, session, revision)) return;
                 if (ok) {
                     player.sendMessage(lang().compMsg("listing-cancelled", null));
                     gui.play(player, "success");
@@ -312,73 +379,44 @@ public final class GuiListener implements Listener {
 
     private void handleClaim(Player player, GuiSession session, int raw) {
         Delivery delivery = session.claimSlots.get(raw);
-        if (delivery != null) { claimOne(player, session, delivery, true); return; }
-        if (raw == guiCfg().getInt("slots.claim.claim-all", 49)) {
-            List<Delivery> copy = new ArrayList<>(session.currentDeliveries);
-            for (Delivery d : copy) claimOne(player, session, d, false);
-            return;
-        }
-        if (raw == guiCfg().getInt("slots.claim.back", 45)) gui.openBrowse(player, 0);
-    }
-
-    /**
-     * Attempt to claim a single delivery.
-     * Items are given to the player optimistically; if the DB update fails they
-     * are removed. We guard {@code delivery.item()} against null for MONEY-type
-     * deliveries (shouldn't happen but is a possible DB corruption edge case).
-     */
-    private void claimOne(Player player, GuiSession session, Delivery delivery, boolean refreshAfter) {
-        session.claimSlots.values().remove(delivery);
-
-        ItemStack toGive;
-        if (delivery.type() == DeliveryType.ITEM) {
-            if (delivery.item() == null) return;   // guard: corrupted delivery row
-            toGive = delivery.item().clone();
-        } else {
-            CurrencyDefinition def = gui.getCurrencies().get(delivery.currencyId());
-            if (def == null) return;
-            toGive = new ItemStack(def.material(), delivery.amount());
-        }
-
-        if (!InventoryUtil.canFit(player, toGive)) {
-            player.sendMessage(lang().compMsg("inventory-full", null));
-            return;
-        }
-
-        player.getInventory().addItem(toGive.clone());
-        final ItemStack refund = toGive.clone();
-        gui.getService().claimDeliveryAsync(player, delivery, ok -> {
-            if (ok) {
-                player.sendMessage(lang().compMsg("claim-success", Map.of("count", "1")));
-                gui.play(player, "success");
-                if (refreshAfter) gui.openClaim(player);
-            } else {
-                // DB rejected the claim (already claimed?) — roll back
-                player.getInventory().removeItem(refund);
-            }
-        });
+        boolean all = raw == guiCfg().getInt("slots.claim.claim-all", 49);
+        if (delivery != null) gui.openClaimDetail(player, delivery);
+        else if (raw == guiCfg().getInt("slots.claim.previous", 48) && session.claimPage > 0) {
+            session.claimPage--;
+            gui.renderClaim(player, session.currentDeliveries);
+        } else if (raw == guiCfg().getInt("slots.claim.next", 50) && session.claimPage+1 < session.claimPages) {
+            session.claimPage++;
+            gui.renderClaim(player, session.currentDeliveries);
+        } else if (all) {
+            long revision = session.revision;
+            gui.getService().claim(player, session.currentDeliveries, true, () -> {
+                if (gui.isCurrent(player, session, revision)) gui.openClaim(player);
+            });
+        } else if (raw == guiCfg().getInt("slots.claim.back", 45)) gui.openBrowse(player, 0);
     }
 
     // ── Admin ────────────────────────────────────────────────────────────────
 
     private void handleAdmin(Player player, int raw) {
         if (raw == guiCfg().getInt("slots.admin.reload", 10)) {
+            if (!allowed(player, "reload")) return;
             gui.getAdminService().reloadAll().thenRun(() ->
                     org.bukkit.Bukkit.getScheduler().runTask(AuctionHousePlugin.get(), () ->
                             player.sendMessage(lang().compMsg("reload-complete", null))));
         } else if (raw == guiCfg().getInt("slots.admin.stats", 11)) {
-            var s = gui.getAdminService().stats();
-            player.sendMessage(lang().comp("stats.header"));
-            player.sendMessage(lang().compMsg("stats.active-listings", Map.of("count", String.valueOf(s.activeListings()))));
-            player.sendMessage(lang().compMsg("stats.deliveries",      Map.of("count", String.valueOf(s.deliveries()))));
-            player.sendMessage(lang().compMsg("stats.database",        Map.of("type",  s.dbType())));
+            gui.showStats(player);
         } else if (raw == guiCfg().getInt("slots.admin.backup", 12)) {
-            var file = gui.getAdminService().backupSQLite();
-            if (file != null) player.sendMessage(lang().compMsg("backup-complete", null));
+            if (!allowed(player, "backup")) return;
+            gui.getAdminService().backupAsync(player);
         } else if (raw == guiCfg().getInt("slots.admin.cleanup", 13)) {
-            gui.getAdminService().cleanup();
-            player.sendMessage(lang().compMsg("cleanup-complete", null));
+            gui.cleanup(player);
+        } else if (raw == guiCfg().getInt("slots.admin.cache", 14)) {
+            gui.getService().cache().invalidateAll();
+            player.sendMessage("Đã xóa bộ nhớ đệm đấu giá.");
+        } else if (raw == guiCfg().getInt("slots.admin.inspect", 16) && allowed(player, "inspect")) {
+            player.sendMessage("/ah inspect <player>");
         } else if (raw == guiCfg().getInt("slots.admin.debug", 15)) {
+            if (!allowed(player, "debug")) return;
             gui.getAdminService().toggleDebug();
             player.sendMessage(lang().compMsg(gui.getAdminService().debug() ? "debug-on" : "debug-off", null));
         } else if (raw == guiCfg().getInt("slots.admin.back", 49)) {
@@ -387,16 +425,6 @@ public final class GuiListener implements Listener {
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────
-
-    /** Return a staged sell item to the player's inventory (or drop if full). */
-    private void returnSellItem(Player player, GuiSession session) {
-        if (session.sellItem != null) {
-            if (!player.getInventory().addItem(session.sellItem.clone()).isEmpty()) {
-                player.getWorld().dropItemNaturally(player.getLocation(), session.sellItem.clone());
-            }
-            session.sellItem = null;
-        }
-    }
 
     private org.bukkit.configuration.file.FileConfiguration guiCfg() {
         return AuctionHousePlugin.get().configManager().gui();

@@ -31,7 +31,7 @@ public final class Txt {
         if (s == null || s.isEmpty()) return Component.empty();
         return Component.empty()
                 .decoration(TextDecoration.ITALIC, false)
-                .append(AMPERSAND.deserialize(s));
+                .append(AMPERSAND.deserialize(s.replace('§', '&')));
     }
 
     /**
@@ -48,6 +48,6 @@ public final class Txt {
      */
     public static String color(String s) {
         if (s == null) return "";
-        return SECTION.serialize(AMPERSAND.deserialize(s));
+        return SECTION.serialize(AMPERSAND.deserialize(s.replace('§', '&')));
     }
 }

@@ -1,9 +1,10 @@
 name: zauctionhouse
-version: 1.2.3
+version: 1.5.0
 main: dev.ahs.AuctionHousePlugin
-api-version: "1.21"
+api-version: "26.1"
 author: Zerep231
-description: GUI-first auction house for Paper 1.21+ with vanilla mineral currency.
+softdepend: [PlaceholderAPI]
+description: GUI-first auction house for Paper 26.1.2+ with vanilla mineral currency.
 
 commands:
   ah:

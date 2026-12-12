@@ -19,6 +19,8 @@ import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.Sound;
+import org.bukkit.NamespacedKey;
+import org.bukkit.Registry;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
@@ -59,50 +61,92 @@ public final class GuiManager {
         return sessions.computeIfAbsent(player.getUniqueId(), GuiSession::new);
     }
 
-    /**
-     * Close all open GUIs and wipe the session map (called on plugin disable).
-     * Fix #7 — return any staged sell item before clearing the session so
-     * players never lose an item when the server shuts down mid-sell flow.
-     */
     public void closeAll() {
         for (Player player : Bukkit.getOnlinePlayers()) {
-            GuiSession session = sessions.get(player.getUniqueId());
-            if (session != null && session.sellItem != null) {
-                if (!player.getInventory().addItem(session.sellItem.clone()).isEmpty()) {
-                    player.getWorld().dropItemNaturally(player.getLocation(), session.sellItem.clone());
-                }
-                session.sellItem = null;
+            clearSession(player);
+            if (player.getOpenInventory().getTopInventory().getHolder() instanceof MenuHolder) {
+                player.closeInventory();
             }
-            player.closeInventory();
         }
         sessions.clear();
     }
 
+    public boolean isCurrent(Player player, GuiSession session, long revision) {
+        return player.isOnline() && sessions.get(player.getUniqueId()) == session
+                && revision == session.revision;
+    }
+
+    public static void giveOrDrop(Player player, ItemStack item) {
+        for (ItemStack left : player.getInventory().addItem(item.clone()).values()) {
+            player.getWorld().dropItemNaturally(player.getLocation(), left).setOwner(player.getUniqueId());
+        }
+    }
+
+    static void returnSellItem(Player player, GuiSession session) {
+        ItemStack item = session.sellItem;
+        session.sellItem = null;
+        if (item != null) giveOrDrop(player, item);
+    }
+
     public void clearSession(Player player) {
-        sessions.remove(player.getUniqueId());
+        GuiSession session = sessions.remove(player.getUniqueId());
+        if (session != null) returnSellItem(player, session);
+    }
+
+    void handleClose(Player player) {
+        GuiSession session = sessions.get(player.getUniqueId());
+        if (session != null && !session.suppressCloseHandling) clearSession(player);
     }
 
     private void openInventory(Player player, GuiSession session, Inventory inv) {
+        session.revision++;
         session.suppressCloseHandling = true;
-        player.openInventory(inv);
+        try {
+            if (player.openInventory(inv) == null) clearSession(player);
+        } finally {
+            session.suppressCloseHandling = false;
+        }
+    }
+
+    private boolean allowed(Player player, String node) {
+        if (player.hasPermission("auctionhouse." + node)) return true;
+        player.sendMessage(lang.compMsg("no-permission", null));
+        return false;
+    }
+
+    // Resolve both legacy enum names and namespaced registry keys without Sound.valueOf.
+    private final Map<String, Optional<Sound>> soundCache = new HashMap<>();
+
+    private Optional<Sound> resolveSound(String name) {
+        NamespacedKey id = NamespacedKey.fromString(name.toLowerCase(Locale.ROOT));
+        Sound sound = id == null ? null : Registry.SOUND_EVENT.get(id);
+        if (sound != null) return Optional.of(sound);
+        Optional<Sound> legacy = Registry.SOUND_EVENT.keyStream()
+                .filter(key -> key.getNamespace().equals("minecraft"))
+                .filter(key -> key.getKey().replace('.', '_').equalsIgnoreCase(name))
+                .findFirst().map(Registry.SOUND_EVENT::get);
+        if (legacy.isEmpty()) plugin.getLogger().warning("Unknown sound in config.yml: " + name);
+        return legacy;
     }
 
     public void play(Player player, String soundKey) {
         String key = plugin.getConfig().getString("sounds." + soundKey, "UI_BUTTON_CLICK");
-        try {
-            player.playSound(player.getLocation(), Sound.valueOf(key), 1f, 1f);
-        } catch (IllegalArgumentException e) {
-            plugin.getLogger().warning("[zauctionhouse] Unknown sound '" + key + "' for key '" + soundKey + "' — check config.yml sounds section.");
-        }
+        soundCache.computeIfAbsent(key, this::resolveSound)
+                .ifPresent(sound -> player.playSound(player.getLocation(), sound, 1f, 1f));
     }
 
     // ── Browse ───────────────────────────────────────────────────────────────
 
     public void openBrowse(Player player, int page) {
+        if (!allowed(player, "use")) return;
         GuiSession session = session(player);
+        returnSellItem(player, session);
         session.screen = MenuType.BROWSE;
         session.page = Math.max(0, page);
-        service.loadBrowsePageAsync(session.page, result -> renderBrowse(player, result));
+        long revision = ++session.revision;
+        service.loadBrowsePageAsync(session.page, session.browseFilterCurrency, session.browseSort, result -> {
+            if (isCurrent(player, session, revision)) renderBrowse(player, result);
+        });
     }
 
     private void renderBrowse(Player player, PageResult<Listing> result) {
@@ -110,10 +154,11 @@ public final class GuiManager {
         GuiSession session = session(player);
         session.screen = MenuType.BROWSE;
         session.page = result.page();
+        session.totalPages = Math.max(1, result.totalPages());
         session.currentListings = new ArrayList<>(result.items());
         session.browseSlots.clear();
 
-        String titleRaw = plugin.getConfig().getString("gui.titles.browse", "&8Auction House")
+        String titleRaw = config.gui().getString("titles.browse", "&8Auction House")
                 + " &7- " + (result.page() + 1) + "/" + Math.max(1, result.totalPages());
         Component title = Txt.comp(titleRaw);
         MenuHolder holder = new MenuHolder(MenuType.BROWSE);
@@ -123,13 +168,17 @@ public final class GuiManager {
         inv.setItem(4, GuiItems.button(Material.OAK_SIGN, lang.raw("browse.header"), lang.raw("browse.footer")));
 
         int[] slots = config.gui().getIntegerList("slots.browse.listing").stream().mapToInt(Integer::intValue).toArray();
-        for (int i = 0; i < slots.length && i < result.items().size(); i++) {
-            Listing listing = result.items().get(i);
-            int slot = slots[i];
-            session.browseSlots.put(slot, listing);
-            inv.setItem(slot, listingIcon(listing));
+        List<List<Listing>> groups = groupListings(result.items(),
+                plugin.getConfig().getBoolean("gui.group-identical-listings", true));
+        for (int i = 0; i < slots.length && i < groups.size(); i++) {
+            List<Listing> group = groups.get(i);
+            session.browseSlots.put(slots[i], group);
+            inv.setItem(slots[i], listingIcon(selectListing(player, group), group.size()));
         }
 
+        String filter = session.browseFilterCurrency == null ? "Tất cả" : service.currencyName(session.browseFilterCurrency);
+        inv.setItem(config.gui().getInt("slots.browse.filter", 46), GuiItems.button(Material.HOPPER, "&eLọc: " + filter));
+        inv.setItem(config.gui().getInt("slots.browse.sort", 51), GuiItems.button(Material.COMPARATOR, "&eSắp xếp: " + session.browseSort.label()));
         inv.setItem(config.gui().getInt("slots.browse.previous", 45), GuiItems.button(Material.ARROW, "&ePrevious"));
         inv.setItem(config.gui().getInt("slots.browse.sell",     47), GuiItems.button(Material.EMERALD, "&aSell"));
         inv.setItem(config.gui().getInt("slots.browse.mine",     48), GuiItems.button(Material.CHEST, "&bMine"));
@@ -142,7 +191,44 @@ public final class GuiManager {
         openInventory(player, session(player), inv);
     }
 
-    private ItemStack listingIcon(Listing listing) {
+    static List<List<Listing>> groupListings(List<Listing> items, boolean enabled) {
+        if (!enabled) return items.stream().map(List::of).toList();
+        // ItemStack equality includes amount and components. Keep page order and the original stacks.
+        record Offer(ItemStack item, String currency, int price) {}
+        Map<Offer, List<Listing>> grouped = new LinkedHashMap<>();
+        for (Listing listing : items) {
+            Offer key = new Offer(listing.item(), listing.currencyId(), listing.price());
+            grouped.computeIfAbsent(key, ignored -> new ArrayList<>()).add(listing);
+        }
+        return new ArrayList<>(grouped.values());
+    }
+
+    static Listing selectListing(Player player, List<Listing> group) {
+        return group.stream().filter(l -> !l.ownerUuid().equals(player.getUniqueId()))
+                .findFirst().orElse(group.getFirst());
+    }
+
+    public void openFilter(Player player) {
+        if (!allowed(player, "use")) return;
+        GuiSession session = session(player);
+        session.screen = MenuType.FILTER;
+        session.filterSlots.clear();
+        MenuHolder holder = new MenuHolder(MenuType.FILTER);
+        Inventory inv = Bukkit.createInventory(holder, 54, Txt.comp(config.gui().getString("titles.filter", "&8Lọc khoáng sản")));
+        holder.setInventory(inv);
+        Iterator<CurrencyDefinition> options = currencies.all().iterator();
+        for (int slot : config.gui().getIntegerList("slots.currency.currencies")) {
+            if (!options.hasNext()) break;
+            CurrencyDefinition currency = options.next();
+            session.filterSlots.put(slot, currency.id());
+            inv.setItem(slot, currencyButton(currency));
+        }
+        inv.setItem(config.gui().getInt("slots.filter.all", 22), GuiItems.button(Material.CHEST, "&aTất cả"));
+        inv.setItem(config.gui().getInt("slots.filter.back", 45), GuiItems.button(Material.BARRIER, lang.raw("mine.back")));
+        openInventory(player, session, inv);
+    }
+
+    private ItemStack listingIcon(Listing listing, int count) {
         ItemStack item = listing.item().clone();
         ItemMeta meta = item.getItemMeta();
         if (meta == null) return item;     // guard: should not happen for valid items
@@ -150,7 +236,7 @@ public final class GuiManager {
                 "&7Người bán: &f" + listing.ownerName(),
                 "&7Giá: &f"       + service.priceText(listing),
                 "&7Hết hạn: &f"   + TimeUtil.formatRemaining(listing.expiresAt() - System.currentTimeMillis()),
-                "&eNhấn để xem"
+                count > 1 ? "&e" + count + " tin giống nhau • Nhấn để xem một tin" : "&eNhấn để xem"
         )));
         item.setItemMeta(meta);
         return item;
@@ -162,7 +248,7 @@ public final class GuiManager {
         GuiSession session = session(player);
         session.selectedListing = listing;
         session.screen = MenuType.PREVIEW;
-        Component title = Txt.comp(plugin.getConfig().getString("gui.titles.preview", "&8Preview"));
+        Component title = Txt.comp(config.gui().getString("titles.preview", "&8Preview"));
         MenuHolder holder = new MenuHolder(MenuType.PREVIEW);
         Inventory inv = Bukkit.createInventory(holder, 27, title);
         holder.setInventory(inv);
@@ -172,24 +258,25 @@ public final class GuiManager {
                 lang.raw("preview.buy-name"), "&7" + service.priceText(listing)));
         inv.setItem(config.gui().getInt("slots.preview.back", 15), GuiItems.button(Material.RED_WOOL,
                 lang.raw("preview.back-name")));
-        inv.setItem(4, GuiItems.button(Material.PAPER, lang.color(lang.raw("preview.title")), "&7" + listing.ownerName()));
+        inv.setItem(4, GuiItems.button(Material.PAPER, lang.raw("preview.title").replace("%seller%", listing.ownerName()), "&7" + listing.ownerName()));
         openInventory(player, session(player), inv);
     }
 
     // ── Sell ─────────────────────────────────────────────────────────────────
 
     public void openSellPlace(Player player) {
+        if (!allowed(player, "sell")) return;
         GuiSession session = session(player);
         session.screen = MenuType.SELL_PLACE;
         session.sellCurrencyId = null;
         session.sellPrice = 1;
 
-        Component title = Txt.comp(plugin.getConfig().getString("gui.titles.sell-place", "&8Sell - Place Item"));
+        Component title = Txt.comp(config.gui().getString("titles.sell-place", "&8Sell - Place Item"));
         MenuHolder holder = new MenuHolder(MenuType.SELL_PLACE);
         Inventory inv = Bukkit.createInventory(holder, 54, title);
         holder.setInventory(inv);
 
-        inv.setItem(13, session.sellItem == null
+        inv.setItem(config.gui().getInt("slots.sell.item", 13), session.sellItem == null
                 ? GuiItems.button(Material.HOPPER, "&ePlace Item", lang.raw("sell.place-instruction"))
                 : session.sellItem.clone());
         inv.setItem(config.gui().getInt("slots.sell.back",  48), GuiItems.button(Material.BARRIER, lang.raw("sell.back")));
@@ -201,7 +288,7 @@ public final class GuiManager {
     public void openSellCurrency(Player player) {
         GuiSession session = session(player);
         session.screen = MenuType.SELL_CURRENCY;
-        Component title = Txt.comp(plugin.getConfig().getString("gui.titles.sell-currency", "&8Sell - Currency"));
+        Component title = Txt.comp(config.gui().getString("titles.sell-currency", "&8Sell - Currency"));
         MenuHolder holder = new MenuHolder(MenuType.SELL_CURRENCY);
         Inventory inv = Bukkit.createInventory(holder, 54, title);
         holder.setInventory(inv);
@@ -229,7 +316,7 @@ public final class GuiManager {
     public void openSellPrice(Player player) {
         GuiSession session = session(player);
         session.screen = MenuType.SELL_PRICE;
-        Component title = Txt.comp(plugin.getConfig().getString("gui.titles.sell-price", "&8Sell - Price"));
+        Component title = Txt.comp(config.gui().getString("titles.sell-price", "&8Sell - Price"));
         MenuHolder holder = new MenuHolder(MenuType.SELL_PRICE);
         Inventory inv = Bukkit.createInventory(holder, 54, title);
         holder.setInventory(inv);
@@ -241,7 +328,7 @@ public final class GuiManager {
         inv.setItem(config.gui().getInt("slots.price.down-10", 19), GuiItems.button(Material.RED_WOOL,  "&c-10"));
         inv.setItem(config.gui().getInt("slots.price.down-1",  21), GuiItems.button(Material.RED_DYE,   "&c-1"));
         inv.setItem(config.gui().getInt("slots.price.display", 22), GuiItems.button(Material.PAPER,
-                lang.raw("sell.current-price"), "&7" + session.sellPrice));
+                lang.raw("sell.current-price").replace("%price%", String.valueOf(session.sellPrice)), "&7" + session.sellPrice));
         inv.setItem(config.gui().getInt("slots.price.up-1",   23), GuiItems.button(Material.LIME_DYE,  "&a+1"));
         inv.setItem(config.gui().getInt("slots.price.up-10",  25), GuiItems.button(Material.LIME_WOOL, "&a+10"));
         inv.setItem(config.gui().getInt("slots.price.up-64",  26), GuiItems.button(Material.GREEN_WOOL, "&a+64"));
@@ -261,13 +348,13 @@ public final class GuiManager {
         if (!(top.getHolder() instanceof MenuHolder holder) || holder.type() != MenuType.SELL_PRICE) return;
         GuiSession session = session(player);
         top.setItem(config.gui().getInt("slots.price.display", 22),
-                GuiItems.button(Material.PAPER, lang.raw("sell.current-price"), "&7" + session.sellPrice));
+                GuiItems.button(Material.PAPER, lang.raw("sell.current-price").replace("%price%", String.valueOf(session.sellPrice)), "&7" + session.sellPrice));
     }
 
     public void openSellConfirm(Player player) {
         GuiSession session = session(player);
         session.screen = MenuType.SELL_CONFIRM;
-        Component title = Txt.comp(plugin.getConfig().getString("gui.titles.sell-confirm", "&8Sell - Confirm"));
+        Component title = Txt.comp(config.gui().getString("titles.sell-confirm", "&8Sell - Confirm"));
         MenuHolder holder = new MenuHolder(MenuType.SELL_CONFIRM);
         Inventory inv = Bukkit.createInventory(holder, 27, title);
         holder.setInventory(inv);
@@ -295,10 +382,15 @@ public final class GuiManager {
     // ── Mine ─────────────────────────────────────────────────────────────────
 
     public void openMine(Player player, int page) {
+        if (!allowed(player, "mine")) return;
         GuiSession session = session(player);
+        returnSellItem(player, session);
         session.screen = MenuType.MINE;
         session.page = Math.max(0, page);
-        service.loadMinePageAsync(player, session.page, result -> renderMine(player, result));
+        long revision = ++session.revision;
+        service.loadMinePageAsync(player, session.page, result -> {
+            if (isCurrent(player, session, revision)) renderMine(player, result);
+        });
     }
 
     private void renderMine(Player player, PageResult<Listing> result) {
@@ -306,10 +398,11 @@ public final class GuiManager {
         GuiSession session = session(player);
         session.screen = MenuType.MINE;
         session.page = result.page();
+        session.totalPages = Math.max(1, result.totalPages());
         session.currentListings = new ArrayList<>(result.items());
         session.mineSlots.clear();
 
-        Component title = Txt.comp(plugin.getConfig().getString("gui.titles.mine", "&8My Listings"));
+        Component title = Txt.comp(config.gui().getString("titles.mine", "&8My Listings"));
         MenuHolder holder = new MenuHolder(MenuType.MINE);
         Inventory inv = Bukkit.createInventory(holder, 54, title);
         holder.setInventory(inv);
@@ -345,33 +438,38 @@ public final class GuiManager {
         GuiSession session = session(player);
         session.selectedListing = listing;
         session.screen = MenuType.MINE_DETAIL;
-        Component title = Txt.comp(plugin.getConfig().getString("gui.titles.mine-detail", "&8Listing Detail"));
+        Component title = Txt.comp(config.gui().getString("titles.mine-detail", "&8Listing Detail"));
         MenuHolder holder = new MenuHolder(MenuType.MINE_DETAIL);
         Inventory inv = Bukkit.createInventory(holder, 27, title);
         holder.setInventory(inv);
 
-        inv.setItem(11, GuiItems.button(Material.BARRIER, lang.raw("mine.remove")));
+        inv.setItem(config.gui().getInt("slots.mine-detail.remove", 11), GuiItems.button(Material.BARRIER, lang.raw("mine.remove")));
         inv.setItem(13, listing.item().clone());
-        inv.setItem(15, GuiItems.button(Material.ARROW,   lang.raw("mine.back")));
+        inv.setItem(config.gui().getInt("slots.mine-detail.back", 15), GuiItems.button(Material.ARROW, lang.raw("mine.back")));
         openInventory(player, session(player), inv);
     }
 
     // ── Claim ────────────────────────────────────────────────────────────────
 
     public void openClaim(Player player) {
+        if (!allowed(player, "claim")) return;
         GuiSession session = session(player);
+        returnSellItem(player, session);
         session.screen = MenuType.CLAIM;
-        service.loadClaimPageAsync(player, deliveries -> renderClaim(player, deliveries));
+        long revision = ++session.revision;
+        service.loadClaimPageAsync(player, deliveries -> {
+            if (isCurrent(player, session, revision)) renderClaim(player, deliveries);
+        });
     }
 
-    private void renderClaim(Player player, List<Delivery> deliveries) {
+    void renderClaim(Player player, List<Delivery> deliveries) {
         if (!player.isOnline()) return;
         GuiSession session = session(player);
         session.screen = MenuType.CLAIM;
         session.currentDeliveries = new ArrayList<>(deliveries);
         session.claimSlots.clear();
 
-        Component title = Txt.comp(plugin.getConfig().getString("gui.titles.claim", "&8Claim Box"));
+        Component title = Txt.comp(config.gui().getString("titles.claim", "&8Claim Box"));
         MenuHolder holder = new MenuHolder(MenuType.CLAIM);
         Inventory inv = Bukkit.createInventory(holder, 54, title);
         holder.setInventory(inv);
@@ -379,23 +477,51 @@ public final class GuiManager {
         int[] itemSlots  = config.gui().getIntegerList("slots.claim.item").stream().mapToInt(Integer::intValue).toArray();
         int[] moneySlots = config.gui().getIntegerList("slots.claim.money").stream().mapToInt(Integer::intValue).toArray();
 
-        int itemIndex = 0, moneyIndex = 0;
+        int items = (int) deliveries.stream().filter(d -> d.type() == DeliveryType.ITEM).count();
+        session.claimPages = Math.max(1, Math.max(Math.ceilDiv(items, Math.max(1, itemSlots.length)),
+                Math.ceilDiv(deliveries.size() - items, Math.max(1, moneySlots.length))));
+        session.claimPage = Math.clamp(session.claimPage, 0, session.claimPages - 1);
+        int itemIndex = -session.claimPage * itemSlots.length;
+        int moneyIndex = -session.claimPage * moneySlots.length;
         for (Delivery delivery : deliveries) {
-            ItemStack icon = deliveryIcon(delivery);
+            if (itemIndex >= itemSlots.length && moneyIndex >= moneySlots.length) break;
             if (delivery.type() == DeliveryType.ITEM && itemIndex < itemSlots.length) {
+                if (itemIndex < 0) { itemIndex++; continue; }
                 int slot = itemSlots[itemIndex++];
                 session.claimSlots.put(slot, delivery);
-                inv.setItem(slot, icon);
+                inv.setItem(slot, deliveryIcon(delivery));
             } else if (delivery.type() == DeliveryType.MONEY && moneyIndex < moneySlots.length) {
+                if (moneyIndex < 0) { moneyIndex++; continue; }
                 int slot = moneySlots[moneyIndex++];
                 session.claimSlots.put(slot, delivery);
-                inv.setItem(slot, icon);
+                inv.setItem(slot, deliveryIcon(delivery));
             }
         }
 
-        inv.setItem(config.gui().getInt("slots.claim.claim-all", 49), GuiItems.button(Material.CHEST_MINECART, lang.raw("claim.claim-all")));
+        if (player.hasPermission("auctionhouse.mine")) {
+            inv.setItem(config.gui().getInt("slots.claim.history", 46), GuiItems.button(Material.BOOK, "&eLịch sử đăng bán"));
+        }
+        if (session.claimPage > 0) inv.setItem(config.gui().getInt("slots.claim.previous", 48),
+                GuiItems.button(Material.ARROW, "&eTrang trước"));
+        if (session.claimPage + 1 < session.claimPages) inv.setItem(config.gui().getInt("slots.claim.next", 50),
+                GuiItems.button(Material.ARROW, "&eTrang sau"));
+        if (player.hasPermission("auctionhouse.claimall")) inv.setItem(config.gui().getInt("slots.claim.claim-all", 49), GuiItems.button(Material.CHEST_MINECART, lang.raw("claim.claim-all")));
         inv.setItem(config.gui().getInt("slots.claim.back",       45), GuiItems.button(Material.BARRIER,        lang.raw("claim.back")));
         openInventory(player, session(player), inv);
+    }
+
+    void openClaimDetail(Player player, Delivery delivery) {
+        GuiSession session = session(player);
+        session.screen = MenuType.CLAIM_DETAIL;
+        session.selectedDelivery = delivery;
+        MenuHolder holder = new MenuHolder(MenuType.CLAIM_DETAIL);
+        Inventory inv = Bukkit.createInventory(holder, 27, Txt.comp("&8Nhận #" + delivery.id()));
+        holder.setInventory(inv);
+        inv.setItem(11, GuiItems.button(Material.LIME_WOOL, "&aNhận", "&7" + delivery.reason()));
+        inv.setItem(13, delivery.item() != null ? delivery.item().clone()
+                : GuiItems.button(Material.EMERALD, "&e" + delivery.amount() + " " + service.currencyName(delivery.currencyId())));
+        inv.setItem(15, GuiItems.button(Material.BARRIER, lang.raw("claim.back")));
+        openInventory(player, session, inv);
     }
 
     private ItemStack deliveryIcon(Delivery delivery) {
@@ -403,26 +529,107 @@ public final class GuiManager {
             ItemStack item = delivery.item().clone();
             ItemMeta meta = item.getItemMeta();
             if (meta != null) {
-                meta.lore(Txt.comps(List.of("&7Nhấn để nhận")));
+                meta.lore(Txt.comps(List.of("&7Nhấn để xem chi tiết")));
                 item.setItemMeta(meta);
             }
             return item;
         }
-        CurrencyDefinition def = currencies.get(delivery.currencyId());
+        CurrencyDefinition def = delivery.currencyId() == null ? null : currencies.get(delivery.currencyId());
         Material mat = def == null ? Material.PAPER : def.material();
         String name  = def == null ? delivery.currencyId() : def.name();
         return GuiItems.item(mat, "&e" + name, List.of(
                 "&7Số lượng: &f" + delivery.amount(),
-                "&7Nhấn để nhận"
+                "&7Nhấn để xem chi tiết"
         ));
     }
 
     // ── Admin ────────────────────────────────────────────────────────────────
 
-    public void openAdmin(Player player) {
+    public void openHistory(Player player, int page) {
+        if (!allowed(player, "mine")) return;
         GuiSession session = session(player);
+        returnSellItem(player, session);
+        session.screen = MenuType.HISTORY;
+        long revision = ++session.revision;
+        service.loadHistoryAsync(player, Math.max(0, page), result -> {
+            if (!isCurrent(player, session, revision)) return;
+            session.page = result.page();
+            session.totalPages = Math.max(1, result.totalPages());
+            MenuHolder holder = new MenuHolder(MenuType.HISTORY);
+            String title = config.gui().getString("titles.history", "&8Lịch sử đăng bán");
+            Inventory inv = Bukkit.createInventory(holder, 54, Txt.comp(title + " " + (session.page + 1) + "/" + session.totalPages));
+            holder.setInventory(inv);
+            Iterator<Listing> listings = result.items().iterator();
+            for (int slot : config.gui().getIntegerList("slots.mine.listing")) {
+                if (!listings.hasNext()) break;
+                Listing listing = listings.next();
+                ItemStack icon = listing.item().clone();
+                String state = switch (listing.status()) {
+                    case ACTIVE -> "&aĐang bán";
+                    case SOLD -> "&bĐã bán";
+                    case CANCELLED -> "&cĐã hủy";
+                    case EXPIRED -> "&7Hết hạn";
+                };
+                icon.editMeta(meta -> meta.lore(Txt.comps(List.of(state, "&7#" + listing.id(), "&7Giá: " + service.priceText(listing)))));
+                inv.setItem(slot, icon);
+            }
+            inv.setItem(config.gui().getInt("slots.history.previous", 45), GuiItems.button(Material.ARROW, "&eTrang trước"));
+            inv.setItem(config.gui().getInt("slots.history.back", 48), GuiItems.button(Material.BARRIER, lang.raw("mine.back")));
+            inv.setItem(config.gui().getInt("slots.history.next", 53), GuiItems.button(Material.ARROW, "&eTrang sau"));
+            openInventory(player, session, inv);
+        });
+    }
+
+    private <T> void runAdminQuery(Player player, String permission, java.util.function.Supplier<T> query,
+                                   java.util.function.Consumer<T> display) {
+        if (!allowed(player, permission)) return;
+        Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
+            T result;
+            try {
+                result = query.get();
+            } catch (RuntimeException ex) {
+                plugin.getLogger().warning("Auction " + permission + " failed: " + ex);
+                Bukkit.getScheduler().runTask(plugin, () -> {
+                    if (player.isOnline()) player.sendMessage(lang.compMsg("transaction-error", null));
+                });
+                return;
+            }
+            Bukkit.getScheduler().runTask(plugin, () -> {
+                if (player.isOnline() && allowed(player, permission)) display.accept(result);
+            });
+        });
+    }
+
+    public void showStats(Player player) {
+        runAdminQuery(player, "admin", adminService::stats, stats -> {
+            player.sendMessage(lang.comp("stats.header"));
+            player.sendMessage(lang.compMsg("stats.active-listings", Map.of("count", String.valueOf(stats.activeListings()))));
+            player.sendMessage(lang.compMsg("stats.deliveries", Map.of("count", String.valueOf(stats.deliveries()))));
+            player.sendMessage(lang.compMsg("stats.database", Map.of("type", stats.dbType())));
+        });
+    }
+
+    public void cleanup(Player player) {
+        runAdminQuery(player, "cleanup", adminService::cleanup,
+                count -> player.sendMessage(lang.compMsg("cleanup-complete", null)));
+    }
+
+    public void inspect(Player player, UUID target, String name) {
+        record Counts(int listings, int deliveries) {}
+        var repository = plugin.auctionRepository();
+        runAdminQuery(player, "inspect", () -> new Counts(repository.countActiveForOwner(target),
+                repository.countDeliveries(target)), counts -> {
+            player.sendMessage(Component.text(name + " • " + counts.listings() + " tin đang bán • "
+                    + counts.deliveries() + " mục chưa nhận"));
+        });
+    }
+
+    public void openAdmin(Player player) {
+        if (!allowed(player, "admin")) return;
+        GuiSession session = session(player);
+        returnSellItem(player, session);
         session.screen = MenuType.ADMIN;
-        Component title = Txt.comp(plugin.getConfig().getString("gui.titles.admin", "&8Admin"));
+        Component title = Txt.comp(config.gui().getString("titles.admin", "&8Admin"));
         MenuHolder holder = new MenuHolder(MenuType.ADMIN);
         Inventory inv = Bukkit.createInventory(holder, 54, title);
         holder.setInventory(inv);
@@ -434,8 +641,6 @@ public final class GuiManager {
         inv.setItem(config.gui().getInt("slots.admin.cache",     14), GuiItems.button(Material.PURPLE_WOOL,    lang.raw("admin.cache")));
         inv.setItem(config.gui().getInt("slots.admin.debug",     15), GuiItems.button(Material.REDSTONE_TORCH, lang.raw("admin.debug")));
         inv.setItem(config.gui().getInt("slots.admin.inspect",   16), GuiItems.button(Material.PLAYER_HEAD,    lang.raw("admin.inspect")));
-        inv.setItem(config.gui().getInt("slots.admin.reload-db", 19), GuiItems.button(Material.OBSIDIAN,       "&7Reload DB"));
-        inv.setItem(config.gui().getInt("slots.admin.migrate",   20), GuiItems.button(Material.COMPARATOR,     "&7Migrate"));
         inv.setItem(config.gui().getInt("slots.admin.back",      49), GuiItems.button(Material.BARRIER,        "&cBack"));
         openInventory(player, session(player), inv);
     }

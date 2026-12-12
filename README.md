@@ -1,3 +1,13 @@
+# zauctionhouse 1.5.0 · Paper 26.x / Java 25
+
+[Bản duyệt, hướng dẫn cài đặt và kiểm thử](plugin_src/AuctionHouse-Survival-v1-src/README.md) · [Mã nguồn](plugin_src/AuctionHouse-Survival-v1-src/)
+
+Các JAR 1.2.x và 1.4.0 trong kho là bản cũ. Để build bản mới hãy chạy `mvn clean package` trong thư mục `plugin_src/AuctionHouse-Survival-v1-src` với JDK 25.
+
+## Tài liệu lịch sử 1.2.x
+
+<details><summary>Xem bản cũ</summary>
+
 # zauctionhouse
 
 Plugin nhà đấu giá GUI-first cho Paper 1.21+, sử dụng khoáng sản vanilla (Diamond, Emerald, …) làm đơn vị tiền tệ — không cần Economy plugin.
@@ -334,3 +344,6 @@ Dùng nút **Migrate** trong `/ah admin` để chuyển dữ liệu giữa SQLit
 ### v1.1.0
 - Tối ưu jar: strip SQLite natives thừa, MySQL không có Protobuf.
 - Giảm dung lượng jar từ ~8 MB xuống ~4.9 MB.
+
+
+</details>

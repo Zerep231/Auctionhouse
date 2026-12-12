@@ -10,9 +10,9 @@ public final class InventoryUtil {
 
     public static int removeMaterial(PlayerInventory inv, Material material, int amount) {
         int remaining = amount;
-        for (int i = 0; i < inv.getSize() && remaining > 0; i++) {
+        for (int i = 0; i < inv.getStorageContents().length && remaining > 0; i++) {
             ItemStack item = inv.getItem(i);
-            if (item == null || item.getType() != material) continue;
+            if (item == null || item.getType() != material || item.hasItemMeta()) continue;
             int take = Math.min(remaining, item.getAmount());
             item.setAmount(item.getAmount() - take);
             remaining -= take;
@@ -23,8 +23,8 @@ public final class InventoryUtil {
 
     public static int countMaterial(PlayerInventory inv, Material material) {
         int count = 0;
-        for (ItemStack item : inv.getContents()) {
-            if (item != null && item.getType() == material) count += item.getAmount();
+        for (ItemStack item : inv.getStorageContents()) {
+            if (item != null && item.getType() == material && !item.hasItemMeta()) count += item.getAmount();
         }
         return count;
     }
@@ -46,6 +46,6 @@ public final class InventoryUtil {
     }
 
     public static boolean canFit(Player player, ItemStack item) {
-        return canFitContents(player.getInventory().getContents(), item);
+        return canFitContents(player.getInventory().getStorageContents(), item);
     }
 }

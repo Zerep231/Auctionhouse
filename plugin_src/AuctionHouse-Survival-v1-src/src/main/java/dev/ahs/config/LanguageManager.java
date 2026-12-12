@@ -23,6 +23,10 @@ public final class LanguageManager {
         String langCode = plugin.getConfig().getString("language", "vi_VN");
         File file = new File(plugin.getDataFolder(), "lang/" + langCode + ".yml");
         lang = YamlConfiguration.loadConfiguration(file);
+        try (var defaults = plugin.getResource("lang/" + langCode + ".yml")) {
+            if (defaults != null) lang.setDefaults(YamlConfiguration.loadConfiguration(
+                    new java.io.InputStreamReader(defaults, java.nio.charset.StandardCharsets.UTF_8)));
+        } catch (java.io.IOException e) { plugin.getLogger().warning(e.toString()); }
         String rawPrefix = lang.getString("prefix", "&8[&azAH&8] &7");
         prefix     = Txt.color(rawPrefix);
         prefixComp = Txt.comp(rawPrefix);
@@ -35,7 +39,7 @@ public final class LanguageManager {
 
     /** Returns the raw §-coded translated string for {@code path}. */
     public String raw(String path) {
-        return Txt.color(lang.getString(path, path));
+        return Txt.color(lang.getString(path, lang.getString("messages." + path, path)));
     }
 
     /**
@@ -44,7 +48,7 @@ public final class LanguageManager {
      */
     @Deprecated
     public String msg(String path, Map<String, String> placeholders) {
-        String s = lang.getString(path, path);
+        String s = lang.getString(path, lang.getString("messages." + path, path));
         if (placeholders != null) {
             for (var e : placeholders.entrySet()) {
                 s = s.replace("%" + e.getKey() + "%", e.getValue());
@@ -62,7 +66,7 @@ public final class LanguageManager {
 
     /** Returns a {@link Component} for a raw language-file path (no prefix). */
     public Component comp(String path) {
-        return Txt.comp(lang.getString(path, path));
+        return Txt.comp(lang.getString(path, lang.getString("messages." + path, path)));
     }
 
     /**
@@ -70,7 +74,7 @@ public final class LanguageManager {
      * Use this for {@code player.sendMessage(Component)}.
      */
     public Component compMsg(String path, Map<String, String> placeholders) {
-        String s = lang.getString(path, path);
+        String s = lang.getString(path, lang.getString("messages." + path, path));
         if (placeholders != null) {
             for (var e : placeholders.entrySet()) {
                 s = s.replace("%" + e.getKey() + "%", e.getValue());

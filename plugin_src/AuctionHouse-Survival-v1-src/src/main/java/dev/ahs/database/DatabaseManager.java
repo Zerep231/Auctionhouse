@@ -29,6 +29,15 @@ public final class DatabaseManager {
         this.plugin = plugin;
     }
 
+    DatabaseManager(DatabaseProvider provider) {
+        this.plugin = null;
+        this.provider = provider;
+    }
+
+    private java.util.logging.Logger logger() {
+        return plugin == null ? java.util.logging.Logger.getLogger("AuctionTest") : plugin.getLogger();
+    }
+
     public void connect() {
         ConfigurationSection db = plugin.getConfig().getConfigurationSection("database");
         if (db == null) throw new IllegalStateException("Missing [database] section in config.yml");
@@ -66,8 +75,8 @@ public final class DatabaseManager {
         } catch (AuctionDatabaseException e) {
             throw e; // already logged by inner call
         } catch (Exception e) {
-            plugin.getLogger().severe("[zauctionhouse] Database error: " + e.getMessage());
-            if (plugin.getConfig().getBoolean("debug", false)) e.printStackTrace();
+            logger().severe("[zauctionhouse] Database error: " + e.getMessage());
+            if (plugin != null && plugin.getConfig().getBoolean("debug", false)) e.printStackTrace();
             throw new AuctionDatabaseException("Database operation failed: " + e.getMessage(), e);
         }
     }
@@ -79,7 +88,7 @@ public final class DatabaseManager {
      */
     public <T> T transaction(SqlFunction<Connection, T> fn) {
         try (Connection c = provider.getConnection()) {
-            boolean prev = c.getAutoCommit();
+
             c.setAutoCommit(false);
             try {
                 T result = fn.apply(c);
@@ -87,16 +96,15 @@ public final class DatabaseManager {
                 return result;
             } catch (Exception e) {
                 try { c.rollback(); } catch (SQLException ignored) {}
-                plugin.getLogger().severe("[zauctionhouse] Transaction rolled back: " + e.getMessage());
-                if (plugin.getConfig().getBoolean("debug", false)) e.printStackTrace();
+                logger().severe("[zauctionhouse] Transaction rolled back: " + e.getMessage());
+                if (plugin != null && plugin.getConfig().getBoolean("debug", false)) e.printStackTrace();
                 throw new AuctionDatabaseException("Transaction failed: " + e.getMessage(), e);
-            } finally {
-                try { c.setAutoCommit(prev); } catch (SQLException ignored) {}
+            
             }
         } catch (AuctionDatabaseException e) {
             throw e;
         } catch (Exception e) {
-            plugin.getLogger().severe("[zauctionhouse] Could not open connection for transaction: " + e.getMessage());
+            logger().severe("[zauctionhouse] Could not open connection for transaction: " + e.getMessage());
             throw new AuctionDatabaseException("Could not open connection: " + e.getMessage(), e);
         }
     }

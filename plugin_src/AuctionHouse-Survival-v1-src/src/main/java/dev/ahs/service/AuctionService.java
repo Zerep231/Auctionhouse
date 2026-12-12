@@ -7,6 +7,9 @@ import dev.ahs.config.CurrencyRegistry;
 import dev.ahs.config.LanguageManager;
 import dev.ahs.database.AuctionDatabaseException;
 import dev.ahs.model.*;
+import dev.ahs.event.*;
+import dev.ahs.util.ItemSerializer;
+import java.util.function.Supplier;
 import dev.ahs.repository.AuctionRepository;
 import dev.ahs.util.AuctionCache;
 import dev.ahs.util.AuditLogger;
@@ -51,7 +54,7 @@ public final class AuctionService {
         this.audit      = audit;
     }
 
-    public int pageSize() { return plugin.getConfig().getInt("page-size", 21); }
+    public int pageSize() { return Math.clamp(plugin.getConfig().getInt("page-size", 21), 1, 21); }
 
     // ── Expiry task ───────────────────────────────────────────────────────────
 
@@ -80,29 +83,9 @@ public final class AuctionService {
             List<Listing> expired = repository.getExpiredActive(now);
             for (Listing listing : expired) {
                 try {
-                    boolean updated = repository.markExpired(listing.id());
-                    if (updated) {
-                        repository.createDelivery(new Delivery(
-                                0L,
-                                listing.ownerUuid(),
-                                DeliveryType.ITEM,
-                                listing.item(),
-                                null,
-                                0,
-                                listing.id(),
-                                "EXPIRED",
-                                System.currentTimeMillis(),
-                                false
-                        ));
-                        // Fix #6 — invalidate caches so next page load reflects the change.
-                        cache.invalidateBrowse();
-                        cache.invalidateMine(listing.ownerUuid());
-                        cache.invalidateDeliveries(listing.ownerUuid());
-                        // Fix #8 — audit log.
-                        audit.log("EXPIRE", listing.ownerName(),
-                                "listingId=" + listing.id()
-                                + " item=" + listing.item().getType().name()
-                                + " price=" + listing.price() + " " + listing.currencyId());
+                    if (repository.returnListing(listing.id(), listing.ownerUuid(), true, now)) {
+                        invalidate(listing.ownerUuid());
+                        audit.log("EXPIRE", listing.ownerName(), "listingId=" + listing.id());
                     }
                 } catch (AuctionDatabaseException e) {
                     plugin.getLogger().warning("[zauctionhouse] Failed to expire listing #"
@@ -116,53 +99,95 @@ public final class AuctionService {
         }
     }
 
-    // ── Async loaders ─────────────────────────────────────────────────────────
+    private void invalidate(UUID owner) {
+        cache.invalidateBrowse();
+        cache.invalidateMine(owner);
+        cache.invalidateDeliveries(owner);
+    }
 
-    /** Fix #6 — serve from cache when available; hit DB only on miss. */
-    public void loadBrowsePageAsync(int page, Consumer<PageResult<Listing>> callback) {
-        Optional<PageResult<Listing>> hit = cache.getBrowsePage(page);
-        if (hit.isPresent()) {
-            callback.accept(hit.get());
-            return;
+    // Complete inventory operations on the server thread, including normal plugin shutdown.
+    private final java.util.concurrent.ExecutorService writes =
+            java.util.concurrent.Executors.newSingleThreadExecutor(Thread.ofPlatform().name("auction-writes").factory());
+    private final Queue<Runnable> completions = new java.util.concurrent.ConcurrentLinkedQueue<>();
+    private boolean closing;
+
+    private void drain() {
+        for (Runnable action; (action = completions.poll()) != null;) {
+            try { action.run(); }
+            catch (RuntimeException e) { plugin.getLogger().log(java.util.logging.Level.SEVERE, "Auction completion failed", e); }
         }
-        Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
-            int size  = pageSize();
-            List<Listing> items = repository.getActivePage(page, size);
-            int total = repository.countActive();
-            int pages = Math.max(1, (int) Math.ceil(total / (double) size));
-            PageResult<Listing> result = new PageResult<>(items, page, pages, total);
-            cache.putBrowsePage(page, result);
-            Bukkit.getScheduler().runTask(plugin, () -> callback.accept(result));
+    }
+
+    public void shutdown() {
+        closing = true;
+        writes.shutdown();
+        try {
+            if (!writes.awaitTermination(15, java.util.concurrent.TimeUnit.SECONDS))
+                plugin.getLogger().severe("Auction writes still pending after 15 s. Check transaction logs.");
+        } catch (InterruptedException ex) { Thread.currentThread().interrupt(); }
+        drain();
+    }
+
+    private <T> void write(Supplier<T> action, T failure, Consumer<T> done) {
+        if (closing) { done.accept(failure); return; }
+        writes.execute(() -> {
+            T result;
+            try { result = action.get(); }
+            catch (RuntimeException e) {
+                plugin.getLogger().log(java.util.logging.Level.SEVERE, "Auction write failed", e);
+                result = failure;
+            }
+            T value = result;
+            completions.add(() -> done.accept(value));
+            if (plugin.isEnabled()) Bukkit.getScheduler().runTask(plugin, this::drain);
         });
+    }
+
+    public void loadBrowsePageAsync(int page, Consumer<PageResult<Listing>> callback) {
+        loadBrowsePageAsync(page, null, BrowseSort.NEWEST, callback);
+    }
+
+    public void loadBrowsePageAsync(int page, String currencyId, BrowseSort sort, Consumer<PageResult<Listing>> callback) {
+        loadPage(null, false, page, currencyId, sort, callback);
+    }
+
+    public void loadHistoryAsync(Player player, int page, Consumer<PageResult<Listing>> callback) {
+        loadPage(player.getUniqueId(), true, page, null, BrowseSort.NEWEST, callback);
     }
 
     public void loadMinePageAsync(Player player, int page, Consumer<PageResult<Listing>> callback) {
-        Optional<PageResult<Listing>> hit = cache.getMinePage(player.getUniqueId(), page);
-        if (hit.isPresent()) {
-            callback.accept(hit.get());
-            return;
-        }
+        loadPage(player.getUniqueId(), false, page, null, BrowseSort.NEWEST, callback);
+    }
+
+    private void loadPage(UUID owner, boolean history, int index, String currency, BrowseSort sort,
+                          Consumer<PageResult<Listing>> callback) {
+        int size = pageSize();
         Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
-            int size  = pageSize();
-            List<Listing> items = repository.getPlayerListings(player.getUniqueId(), page, size);
-            int total = repository.countPlayerListings(player.getUniqueId());
-            int pages = Math.max(1, (int) Math.ceil(total / (double) size));
-            PageResult<Listing> result = new PageResult<>(items, page, pages, total);
-            cache.putMinePage(player.getUniqueId(), page, result);
-            Bukkit.getScheduler().runTask(plugin, () -> callback.accept(result));
+            var rows = repository.page(owner, history, currency, sort, index, size);
+            Bukkit.getScheduler().runTask(plugin, () -> {
+                List<Listing> result = new ArrayList<>();
+                for (var row : rows.items()) {
+                    try { result.add(row.decode()); }
+                    catch (RuntimeException ex) { plugin.getLogger().warning("Unreadable listing #" + row.data().id() + ": " + ex); }
+                }
+                callback.accept(new PageResult<>(result, rows.page(), rows.totalPages(), rows.totalCount()));
+            });
         });
     }
 
-    public void loadClaimPageAsync(Player player, Consumer<java.util.List<Delivery>> callback) {
-        Optional<java.util.List<Delivery>> hit = cache.getDeliveries(player.getUniqueId());
-        if (hit.isPresent()) {
-            callback.accept(hit.get());
-            return;
-        }
+    public void loadClaimPageAsync(Player player, Consumer<List<Delivery>> callback) {
+        UUID id = player.getUniqueId();
         Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
-            List<Delivery> items = repository.getPlayerDeliveries(player.getUniqueId());
-            cache.putDeliveries(player.getUniqueId(), items);
-            Bukkit.getScheduler().runTask(plugin, () -> callback.accept(items));
+            var rows = repository.getPlayerDeliveries(id);
+            Bukkit.getScheduler().runTask(plugin, () -> {
+                if (!player.isOnline()) return;
+                List<Delivery> result = new ArrayList<>();
+                for (var row : rows) {
+                    try { result.add(row.decode()); }
+                    catch (RuntimeException ex) { plugin.getLogger().warning("Unreadable delivery #" + row.data().id() + ": " + ex); }
+                }
+                callback.accept(result);
+            });
         });
     }
 
@@ -193,115 +218,180 @@ public final class AuctionService {
     }
 
     public void markSoldCooldown(Player player) {
-        lastSell.put(player.getUniqueId(), System.currentTimeMillis());
+        long now = System.currentTimeMillis();
+        long duration = plugin.getConfig().getLong("sell-cooldown-seconds", 15L) * 1000L;
+        if (lastSell.size() > 256) lastSell.values().removeIf(t -> now - t >= duration);
+        lastSell.put(player.getUniqueId(), now);
     }
 
-    // ── Async mutations ───────────────────────────────────────────────────────
-
-    public void createListingAsync(Player player, ItemStack item,
-                                   String currencyId, int price, Consumer<Long> callback) {
-        Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
-            long now      = System.currentTimeMillis();
-            long expireAt = now + plugin.getConfig().getLong("listing-expire-hours", 48L) * 3_600_000L;
-            Listing listing = new Listing(
-                    0L, player.getUniqueId(), player.getName(),
-                    item.clone(), currencyId, price,
-                    now, expireAt, ListingStatus.ACTIVE, null);
-            long id = repository.createListing(listing);
-            markSoldCooldown(player);
-            // Fix #6 — invalidate browse & mine caches on new listing.
-            cache.invalidateBrowse();
-            cache.invalidateMine(player.getUniqueId());
-            // Fix #8 — audit.
-            audit.log("SELL", player.getName(),
-                    "listingId=" + id
-                    + " item=" + item.getType().name() + "x" + item.getAmount()
-                    + " price=" + price + " " + currencyId);
-            Bukkit.getScheduler().runTask(plugin, () -> callback.accept(id));
+    public void createListingAsync(Player player, ItemStack item, String currencyId, int price, Consumer<Long> callback) {
+        if (!isSellAllowed(player, item) || currency(currencyId) == null || price <= 0
+                || !player.hasPermission("auctionhouse.sell") || sellCooldownRemaining(player) > 0
+                || !new AuctionListEvent(player, item.clone(), currencyId, price).callEvent()) {
+            callback.accept(-1L);
+            return;
+        }
+        long now = System.currentTimeMillis();
+        int limit = player.hasPermission("auctionhouse.bypass.limit") ? 0
+                : plugin.getConfig().getInt("max-listings-per-player", 10);
+        long hours = Math.clamp(plugin.getConfig().getLong("listing-expire-hours", 48), 1, 876000);
+        UUID owner = player.getUniqueId();
+        String name = player.getName();
+        Listing listing = new Listing(0, owner, name, item.clone(), currencyId, price, now,
+                now + hours * 3600000L, ListingStatus.ACTIVE, null);
+        String blob;
+        try { blob = ItemSerializer.serialize(item); }
+        catch (RuntimeException ex) { plugin.getLogger().warning(ex.toString()); callback.accept(-1L); return; }
+        write(() -> repository.createListing(listing, blob, limit), -1L, id -> {
+            if (id > 0) {
+                markSoldCooldown(player);
+                invalidate(owner);
+            }
+            callback.accept(id);
+            if (id <= 0 || closing) return;
+            audit.log("SELL", name, "listingId=" + id + " price=" + price + " " + currencyId);
+            if (plugin.getConfig().getBoolean("broadcast-new-listings", true)
+                    && price >= plugin.getConfig().getInt("broadcast-min-price", 0)) {
+                Bukkit.broadcast(lang.compMsg("broadcast-new-listing", Map.of("player", name,
+                        "item", item.getType().name(), "amount", String.valueOf(item.getAmount()),
+                        "price", String.valueOf(price), "currency", currencyName(currencyId))));
+            }
         });
     }
 
     public void purchaseAsync(Player buyer, Listing listing, Consumer<Boolean> callback) {
-        Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
-            boolean ok = repository.markSold(listing.id(), buyer.getUniqueId(), System.currentTimeMillis());
-            if (!ok) {
-                Bukkit.getScheduler().runTask(plugin, () -> callback.accept(false));
-                return;
+        UUID id = buyer.getUniqueId();
+        if (!buyer.hasPermission("auctionhouse.buy") || id.equals(listing.ownerUuid())
+                || !new AuctionBuyEvent(buyer, listing).callEvent()) {
+            callback.accept(false);
+            return;
+        }
+        write(() -> repository.purchase(listing, id, System.currentTimeMillis()), false, ok -> {
+            if (ok) {
+                invalidate(listing.ownerUuid());
+                cache.invalidateDeliveries(id);
+                audit.log("BUY", buyer.getName(), "listingId=" + listing.id() + " price=" + listing.price());
             }
-            repository.createDelivery(new Delivery(
-                    0L, buyer.getUniqueId(), DeliveryType.ITEM,
-                    listing.item(), null, 0, listing.id(),
-                    "BUY", System.currentTimeMillis(), false));
-            repository.createDelivery(new Delivery(
-                    0L, listing.ownerUuid(), DeliveryType.MONEY,
-                    null, listing.currencyId(), listing.price(), listing.id(),
-                    "SALE", System.currentTimeMillis(), false));
-            // Fix #6 — invalidate all relevant caches.
-            cache.invalidateBrowse();
-            cache.invalidateMine(listing.ownerUuid());
-            cache.invalidateDeliveries(buyer.getUniqueId());
-            cache.invalidateDeliveries(listing.ownerUuid());
-            // Fix #8 — audit.
-            audit.log("BUY", buyer.getName(),
-                    "listingId=" + listing.id()
-                    + " seller=" + listing.ownerName()
-                    + " item=" + listing.item().getType().name() + "x" + listing.item().getAmount()
-                    + " price=" + listing.price() + " " + listing.currencyId());
-            Bukkit.getScheduler().runTask(plugin, () -> callback.accept(true));
+            callback.accept(ok);
         });
     }
 
     public boolean takeCurrency(Player buyer, String currencyId, int price) {
         CurrencyDefinition def = currencies.get(currencyId);
-        if (def == null) return false;
-        if (InventoryUtil.countMaterial(buyer.getInventory(), def.material()) < price) return false;
-        InventoryUtil.removeMaterial(buyer.getInventory(), def.material(), price);
-        return true;
+        if (def == null || price <= 0 || InventoryUtil.countMaterial(buyer.getInventory(), def.material()) < price)
+            return false;
+        return InventoryUtil.removeMaterial(buyer.getInventory(), def.material(), price) == price;
     }
 
     public void cancelListingAsync(Player owner, Listing listing, Consumer<Boolean> callback) {
-        Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
-            boolean ok = repository.markCancelled(listing.id());
+        UUID id = owner.getUniqueId();
+        if (!id.equals(listing.ownerUuid()) || !new AuctionCancelEvent(owner, listing).callEvent()) {
+            callback.accept(false);
+            return;
+        }
+        write(() -> repository.returnListing(listing.id(), id, false, System.currentTimeMillis()), false, ok -> {
             if (ok) {
-                repository.createDelivery(new Delivery(
-                        0L, owner.getUniqueId(), DeliveryType.ITEM,
-                        listing.item(), null, 0, listing.id(),
-                        "CANCEL", System.currentTimeMillis(), false));
-                // Fix #6.
-                cache.invalidateBrowse();
-                cache.invalidateMine(owner.getUniqueId());
-                cache.invalidateDeliveries(owner.getUniqueId());
-                // Fix #8.
-                audit.log("CANCEL", owner.getName(),
-                        "listingId=" + listing.id()
-                        + " item=" + listing.item().getType().name());
+                invalidate(id);
+                audit.log("CANCEL", owner.getName(), "listingId=" + listing.id());
             }
-            Bukkit.getScheduler().runTask(plugin, () -> callback.accept(ok));
+            callback.accept(ok);
         });
     }
 
-    public void claimDeliveryAsync(Player player, Delivery delivery, Consumer<Boolean> callback) {
-        Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
-            boolean ok = repository.claimDelivery(delivery.id(), player.getUniqueId());
-            if (ok) {
-                // Fix #6.
-                cache.invalidateDeliveries(player.getUniqueId());
-                // Fix #8.
-                String detail = delivery.type() == DeliveryType.ITEM
-                        ? "deliveryId=" + delivery.id()
-                          + " item=" + (delivery.item() == null ? "null" : delivery.item().getType().name())
-                        : "deliveryId=" + delivery.id()
-                          + " money=" + delivery.amount() + " " + delivery.currencyId();
-                audit.log("CLAIM", player.getName(), detail);
+    public void refundOffline(UUID owner, ItemStack item) {
+        if (item.getAmount() > item.getMaxStackSize()) {
+            int left = item.getAmount();
+            while (left > 0) {
+                int n = Math.min(left, item.getMaxStackSize());
+                refundOffline(owner, item.asQuantity(n));
+                left -= n;
             }
-            Bukkit.getScheduler().runTask(plugin, () -> callback.accept(ok));
-        });
+            return;
+        }
+        String blob = ItemSerializer.serialize(item);
+        Delivery refund = new Delivery(0, owner, DeliveryType.ITEM, null, null, 0, 0, "REFUND", System.currentTimeMillis(), false);
+        Runnable persist = () -> {
+            try { repository.createDelivery(refund, blob); cache.invalidateDeliveries(owner); }
+            catch (RuntimeException ex) {
+                plugin.getLogger().severe("Offline refund failed. Manual recovery needed for " + owner + ": " + blob);
+            }
+        };
+        if (closing) persist.run(); else writes.execute(persist);
     }
 
-    public String priceText(Listing listing) {
-        return listing.price() + " " + currencyName(listing.currencyId());
+    private final Set<UUID> claiming = new HashSet<>();
+
+    public void claim(Player player, List<Delivery> deliveries, boolean all, Runnable finished) {
+        if (!player.hasPermission("auctionhouse.claim") || (all && !player.hasPermission("auctionhouse.claimall"))) {
+            player.sendMessage(lang.compMsg("no-permission", null));
+            return;
+        }
+        if (closing || !claiming.add(player.getUniqueId())) return;
+        new ClaimBatch(player, deliveries, finished).next();
     }
 
-    /** Expose cache so admin reload can flush it. */
+    private final class ClaimBatch {
+        final Player player;
+        final UUID owner;
+        final Iterator<Delivery> rows;
+        final Runnable finished;
+        int count;
+        boolean full;
+        boolean failed;
+
+        ClaimBatch(Player player, List<Delivery> deliveries, Runnable finished) {
+            this.player = player;
+            this.owner = player.getUniqueId();
+            this.rows = List.copyOf(deliveries).iterator();
+            this.finished = finished;
+        }
+
+        void next() {
+            while (!closing && player.isOnline() && rows.hasNext()) {
+                Delivery d = rows.next();
+                if (d.claimed() || !owner.equals(d.ownerUuid())) continue;
+                ItemStack stack;
+                if (d.type() == DeliveryType.ITEM) {
+                    if (d.item() == null) continue;
+                    stack = d.item().clone();
+                } else {
+                    var def = currency(d.currencyId());
+                    if (def == null || d.amount() <= 0) continue;
+                    stack = new ItemStack(def.material(), d.amount());
+                }
+                if (!InventoryUtil.canFit(player, stack)) { full = true; continue; }
+                if (!new AuctionClaimEvent(player, d).callEvent()) continue;
+                write(() -> repository.claimDelivery(d.id(), owner), null, ok -> {
+                    if (ok == null) { failed = true; finish(); return; }
+                    if (ok) {
+                        if (!player.isOnline() || closing || !InventoryUtil.canFit(player, stack)) {
+                            full = true;
+                            Runnable restore = () -> repository.restoreClaim(d.id(), owner);
+                            if (closing) restore.run(); else writes.execute(restore);
+                        } else {
+                            dev.ahs.gui.GuiManager.giveOrDrop(player, stack);
+                            count++;
+                            audit.log("CLAIM", player.getName(), "deliveryId=" + d.id());
+                        }
+                        cache.invalidateDeliveries(owner);
+                    }
+                    next();
+                });
+                return;
+            }
+            finish();
+        }
+
+        void finish() {
+            claiming.remove(owner);
+            if (!player.isOnline() || closing) return;
+            if (count > 0) player.sendMessage(lang.compMsg("claim-success", Map.of("count", String.valueOf(count))));
+            if (failed || full || count == 0)
+                player.sendMessage(lang.compMsg(failed ? "transaction-error" : full ? "inventory-full" : "claim-none", null));
+            finished.run();
+        }
+    }
+
+    public String priceText(Listing listing) { return listing.price() + " " + currencyName(listing.currencyId()); }
     public AuctionCache cache() { return cache; }
 }

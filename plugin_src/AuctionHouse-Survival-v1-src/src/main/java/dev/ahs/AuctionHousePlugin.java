@@ -22,6 +22,7 @@ import java.util.Objects;
 
 public final class AuctionHousePlugin extends JavaPlugin {
     private static AuctionHousePlugin instance;
+    private Runnable unregisterPlaceholders;
 
     private ConfigManager    configManager;
     private LanguageManager  languageManager;
@@ -73,15 +74,32 @@ public final class AuctionHousePlugin extends JavaPlugin {
 
         // Fix #1 — task handle stored for cancellation.
         auctionService.startExpiryTask();
+        if (getServer().getPluginManager().isPluginEnabled("PlaceholderAPI")) {
+            try {
+                unregisterPlaceholders = dev.ahs.placeholder.AuctionPlaceholders.install(this);
+            } catch (RuntimeException | LinkageError ex) {
+                getLogger().warning("PlaceholderAPI integration unavailable: " + ex);
+            }
+        }
         getLogger().info("zauctionhouse enabled.");
     }
 
     @Override
     public void onDisable() {
+        if (unregisterPlaceholders != null) {
+            try {
+                unregisterPlaceholders.run();
+            } catch (RuntimeException | LinkageError ex) {
+                getLogger().warning("PlaceholderAPI unregister failed: " + ex);
+            }
+            unregisterPlaceholders = null;
+        }
         // Fix #1 — cancel the expiry scheduler before shutting down.
         if (auctionService != null) auctionService.stopExpiryTask();
         if (guiManager    != null) guiManager.closeAll();
+        if (auctionService != null) auctionService.shutdown();
         if (databaseManager != null) databaseManager.close();
+        instance = null;
         getLogger().info("zauctionhouse disabled.");
     }
 

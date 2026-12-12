@@ -40,29 +40,48 @@ public final class AdminService {
         return repository.cleanupClaimedDeliveriesOlderThan(olderThan);
     }
 
+    public void backupAsync(org.bukkit.entity.Player player) {
+        org.bukkit.Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
+            boolean ok;
+            try { ok = backupSQLite() != null; }
+            catch (RuntimeException ex) { plugin.getLogger().warning(ex.toString()); ok = false; }
+            String key = ok ? "backup-complete" : "backup-failed";
+            org.bukkit.Bukkit.getScheduler().runTask(plugin, () -> {
+                if (player.isOnline()) player.sendMessage(lang.compMsg(key, null));
+            });
+        });
+    }
+
     public File backupSQLite() {
         if (!"sqlite".equalsIgnoreCase(db.type())) return null;
         File dataFolder = plugin.getDataFolder();
-        File source = new File(dataFolder, plugin.getConfig().getConfigurationSection("database").getString("sqlite-file", "data.db"));
         File backupDir = new File(dataFolder, "backups");
         backupDir.mkdirs();
-        File target = new File(backupDir, "auctionhouse-" + System.currentTimeMillis() + ".db");
-        try {
-            Files.copy(source.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        File target = new File(backupDir, "auctionhouse-" + java.util.UUID.randomUUID() + ".db");
+        return db.withConnection(c -> {
+            try (var ps = c.prepareStatement("VACUUM INTO ?")) {
+                ps.setString(1, target.getAbsolutePath());
+                ps.execute();
+            }
             return target;
-        } catch (IOException e) {
-            throw new RuntimeException(e);
-        }
+        });
     }
 
     public CompletableFuture<Void> reloadAll() {
-        return CompletableFuture.runAsync(() -> {
-            plugin.configManager().reload();
-            plugin.languageManager().reload();
-            plugin.currencyRegistry().reload();
-            plugin.blacklistManager().reload();
-            // Fix #6 — flush cache on reload so stale data is not served.
-            plugin.cache().invalidateAll();
+        CompletableFuture<Void> result = new CompletableFuture<>();
+        org.bukkit.Bukkit.getScheduler().runTask(plugin, () -> {
+            try {
+                plugin.configManager().reload();
+                plugin.languageManager().reload();
+                plugin.currencyRegistry().reload();
+                plugin.blacklistManager().reload();
+                plugin.cache().invalidateAll();
+                result.complete(null);
+            } catch (RuntimeException ex) {
+                plugin.getLogger().severe("Reload failed: " + ex);
+                result.completeExceptionally(ex);
+            }
         });
+        return result;
     }
 }

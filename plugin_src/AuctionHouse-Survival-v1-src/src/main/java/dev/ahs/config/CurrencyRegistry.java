@@ -24,7 +24,7 @@ public final class CurrencyRegistry {
             String mat = String.valueOf(o.get("material"));
             String name = o.containsKey("name") ? String.valueOf(o.get("name")) : id;
             Material material = Material.matchMaterial(mat);
-            if (id != null && material != null) {
+            if (o.get("id") != null && !id.isBlank() && material != null && material.isItem() && !material.isAir()) {
                 currencies.put(id.toLowerCase(Locale.ROOT), new CurrencyDefinition(id.toLowerCase(Locale.ROOT), material, name));
             }
         }
@@ -34,6 +34,6 @@ public final class CurrencyRegistry {
     }
 
     public Collection<CurrencyDefinition> all() { return Collections.unmodifiableCollection(currencies.values()); }
-    public CurrencyDefinition get(String id) { return currencies.get(id.toLowerCase(Locale.ROOT)); }
+    public CurrencyDefinition get(String id) { return id == null ? null : currencies.get(id.toLowerCase(Locale.ROOT)); }
     public boolean isCurrency(Material material) { return currencies.values().stream().anyMatch(c -> c.material() == material); }
 }

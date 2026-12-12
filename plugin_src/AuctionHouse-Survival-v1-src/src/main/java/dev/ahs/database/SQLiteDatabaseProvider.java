@@ -13,7 +13,7 @@ import java.sql.Statement;
  *
  * Fix #3 — PRAGMAs applied on every new connection:
  *   • journal_mode=WAL   — concurrent readers don't block writers
- *   • synchronous=NORMAL — safe durability without fsync on every write
+ *   • synchronous=FULL — sync commits
  *   • foreign_keys=ON    — enforce FK constraints at the SQLite level
  *   • busy_timeout=5000  — wait up to 5 s before throwing SQLITE_BUSY,
  *                          replacing the need for a JVM-level global lock
@@ -22,24 +22,34 @@ public final class SQLiteDatabaseProvider implements DatabaseProvider {
     private final File file;
 
     public SQLiteDatabaseProvider(AuctionHousePlugin plugin, String fileName) {
-        this.file = new File(plugin.getDataFolder(), fileName);
+        this(new File(plugin.getDataFolder(), fileName));
+    }
+
+    SQLiteDatabaseProvider(File file) {
+        this.file = file;
         if (file.getParentFile() != null) file.getParentFile().mkdirs();
     }
 
     @Override
     public Connection getConnection() throws SQLException {
         Connection c = DriverManager.getConnection("jdbc:sqlite:" + file.getAbsolutePath());
-        applyPragmas(c);
-        return c;
+        try {
+            applyPragmas(c);
+            return c;
+        } catch (SQLException e) {
+            c.close();
+            throw e;
+        }
     }
 
     /** Apply performance & correctness PRAGMAs. Called for every new connection. */
     private void applyPragmas(Connection c) throws SQLException {
         try (Statement st = c.createStatement()) {
-            st.execute("PRAGMA journal_mode=WAL");
-            st.execute("PRAGMA synchronous=NORMAL");
-            st.execute("PRAGMA foreign_keys=ON");
             st.execute("PRAGMA busy_timeout=5000");
+            st.execute("PRAGMA journal_mode=WAL");
+            st.execute("PRAGMA synchronous=FULL");
+            st.execute("PRAGMA foreign_keys=ON");
+            
         }
     }
 
@@ -79,6 +89,8 @@ public final class SQLiteDatabaseProvider implements DatabaseProvider {
                 )
             """);
             st.executeUpdate("CREATE INDEX IF NOT EXISTS idx_deliveries_owner   ON deliveries(owner_uuid)");
+            st.executeUpdate("CREATE INDEX IF NOT EXISTS idx_active_expiry ON listings(status,expires_at)");
+            st.executeUpdate("CREATE INDEX IF NOT EXISTS idx_mailbox ON deliveries(owner_uuid,claimed,created_at)");
             st.executeUpdate("CREATE INDEX IF NOT EXISTS idx_deliveries_claimed ON deliveries(claimed)");
             st.executeUpdate("""
                 CREATE TABLE IF NOT EXISTS settings(

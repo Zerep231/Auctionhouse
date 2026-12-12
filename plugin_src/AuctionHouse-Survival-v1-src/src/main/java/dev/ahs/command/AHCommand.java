@@ -11,7 +11,6 @@ import org.bukkit.entity.Player;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 public final class AHCommand implements CommandExecutor, TabCompleter {
     private final GuiManager gui;
@@ -39,7 +38,7 @@ public final class AHCommand implements CommandExecutor, TabCompleter {
             gui.openBrowse(player, 0);
             return true;
         }
-        switch (args[0].toLowerCase()) {
+        switch (args[0].toLowerCase(java.util.Locale.ROOT)) {
             case "sell" -> {
                 if (!player.hasPermission("auctionhouse.sell")) { player.sendMessage(lang.compMsg("no-permission", null)); return true; }
                 gui.openSellPlace(player);
@@ -48,6 +47,8 @@ public final class AHCommand implements CommandExecutor, TabCompleter {
                 if (!player.hasPermission("auctionhouse.mine")) { player.sendMessage(lang.compMsg("no-permission", null)); return true; }
                 gui.openMine(player, 0);
             }
+            case "history" -> gui.openHistory(player, 0);
+            case "filter" -> gui.openFilter(player);
             case "claim" -> {
                 if (!player.hasPermission("auctionhouse.claim")) { player.sendMessage(lang.compMsg("no-permission", null)); return true; }
                 gui.openClaim(player);
@@ -63,36 +64,22 @@ public final class AHCommand implements CommandExecutor, TabCompleter {
             }
             case "backup" -> {
                 if (!player.hasPermission("auctionhouse.backup")) { player.sendMessage(lang.compMsg("no-permission", null)); return true; }
-                if (admin.backupSQLite() != null) player.sendMessage(lang.compMsg("backup-complete", null));
+                admin.backupAsync(player);
             }
-            case "cleanup" -> {
-                if (!player.hasPermission("auctionhouse.cleanup")) { player.sendMessage(lang.compMsg("no-permission", null)); return true; }
-                admin.cleanup();
-                player.sendMessage(lang.compMsg("cleanup-complete", null));
-            }
-            case "stats" -> {
-                var s = admin.stats();
-                player.sendMessage(lang.comp("stats.header"));
-                player.sendMessage(lang.compMsg("stats.active-listings", Map.of("count", String.valueOf(s.activeListings()))));
-                player.sendMessage(lang.compMsg("stats.deliveries",      Map.of("count", String.valueOf(s.deliveries()))));
-                player.sendMessage(lang.compMsg("stats.database",        Map.of("type",  s.dbType())));
-            }
+            case "cleanup" -> gui.cleanup(player);
+            case "stats" -> gui.showStats(player);
             case "inspect" -> {
                 if (!player.hasPermission("auctionhouse.inspect")) { player.sendMessage(lang.compMsg("no-permission", null)); return true; }
-                if (args.length < 2) {
-                    player.sendMessage(lang.compMsg("player-only", null)); // reuse or add usage key
+                if (args.length != 2) {
+                    player.sendMessage("/ah inspect <player>");
                     return true;
                 }
-                var target = org.bukkit.Bukkit.getOfflinePlayer(args[1]);
-                if (!target.hasPlayedBefore() && !target.isOnline()) {
-                    player.sendMessage(lang.comp("player-not-found"));
+                var target = org.bukkit.Bukkit.getOfflinePlayerIfCached(args[1]);
+                if (target == null) {
+                    player.sendMessage("Không tìm thấy người chơi trong bộ nhớ đệm của máy chủ.");
                     return true;
                 }
-                int listings   = AuctionHousePlugin.get().auctionRepository().countPlayerListings(target.getUniqueId());
-                int deliveries = AuctionHousePlugin.get().auctionRepository().countDeliveries(target.getUniqueId());
-                player.sendMessage(lang.compMsg("inspect.header",     Map.of("player",     String.valueOf(target.getName()))));
-                player.sendMessage(lang.compMsg("inspect.listings",   Map.of("count",      String.valueOf(listings))));
-                player.sendMessage(lang.compMsg("inspect.deliveries", Map.of("count",      String.valueOf(deliveries))));
+                gui.inspect(player, target.getUniqueId(), args[1]);
             }
             default -> gui.openBrowse(player, 0);
         }
@@ -103,8 +90,14 @@ public final class AHCommand implements CommandExecutor, TabCompleter {
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
         List<String> out = new ArrayList<>();
         if (args.length == 1) {
-            for (String s : List.of("sell", "mine", "claim", "admin", "reload", "backup", "cleanup", "stats", "inspect")) {
-                if (s.startsWith(args[0].toLowerCase())) out.add(s);
+            for (String s : List.of("sell", "mine", "history", "filter", "claim", "admin", "reload", "backup", "cleanup", "stats", "inspect")) {
+                String node = switch (s) {
+                    case "history" -> "mine";
+                    case "stats" -> "admin";
+                    case "filter" -> "use";
+                    default -> s;
+                };
+                if (sender.hasPermission("auctionhouse." + node) && s.startsWith(args[0].toLowerCase(java.util.Locale.ROOT))) out.add(s);
             }
         }
         return out;

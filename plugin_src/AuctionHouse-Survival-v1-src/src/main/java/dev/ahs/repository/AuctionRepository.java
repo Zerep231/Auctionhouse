@@ -21,15 +21,25 @@ public final class AuctionRepository {
         this.db = db;
     }
 
-    public long createListing(Listing listing) {
+    public long createListing(Listing listing, String blob, int limit) {
         return db.transaction(c -> {
+            if (limit > 0) {
+                try (PreparedStatement count = c.prepareStatement(
+                        "SELECT COUNT(*) FROM listings WHERE owner_uuid=? AND status='ACTIVE' AND expires_at>?")) {
+                    count.setString(1, listing.ownerUuid().toString());
+                    count.setLong(2, listing.createdAt());
+                    try (ResultSet rs = count.executeQuery()) {
+                        if (rs.next() && rs.getInt(1) >= limit) return 0L;
+                    }
+                }
+            }
             try (PreparedStatement ps = c.prepareStatement("""
                 INSERT INTO listings(owner_uuid, owner_name, item_blob, currency_id, price, created_at, expires_at, status, buyer_uuid, sold_at)
                 VALUES(?,?,?,?,?,?,?,?,?,?)
             """, Statement.RETURN_GENERATED_KEYS)) {
                 ps.setString(1, listing.ownerUuid().toString());
                 ps.setString(2, listing.ownerName());
-                ps.setString(3, ItemSerializer.serialize(listing.item()));
+                ps.setString(3, blob);
                 ps.setString(4, listing.currencyId());
                 ps.setInt(5, listing.price());
                 ps.setLong(6, listing.createdAt());
@@ -41,7 +51,7 @@ public final class AuctionRepository {
                 try (ResultSet rs = ps.getGeneratedKeys()) {
                     if (rs.next()) return rs.getLong(1);
                 }
-                return -1L;
+                throw new SQLException("Missing generated id");
             }
         });
     }
@@ -51,55 +61,76 @@ public final class AuctionRepository {
             try (PreparedStatement ps = c.prepareStatement("SELECT * FROM listings WHERE id=?")) {
                 ps.setLong(1, id);
                 try (ResultSet rs = ps.executeQuery()) {
-                    if (rs.next()) return Optional.of(mapListing(rs));
+                    if (rs.next()) return Optional.of(mapListing(rs, ItemSerializer.deserialize(rs.getString("item_blob"))));
                 }
             }
             return Optional.empty();
         });
     }
 
-    public List<Listing> getActivePage(int page, int pageSize) {
-        int offset = Math.max(0, page) * pageSize;
+    public int countActiveForOwner(UUID owner) {
         return db.withConnection(c -> {
-            List<Listing> list = new ArrayList<>();
-            try (PreparedStatement ps = c.prepareStatement("""
-                SELECT * FROM listings WHERE status='ACTIVE' ORDER BY created_at DESC LIMIT ? OFFSET ?
-            """)) {
-                ps.setInt(1, pageSize);
-                ps.setInt(2, offset);
+            try (PreparedStatement ps = c.prepareStatement(
+                    "SELECT COUNT(*) FROM listings WHERE owner_uuid=? AND status='ACTIVE' AND expires_at>?")) {
+                ps.setString(1, owner.toString());
+                ps.setLong(2, System.currentTimeMillis());
+                try (ResultSet rs = ps.executeQuery()) { return rs.next() ? rs.getInt(1) : 0; }
+            }
+        });
+    }
+
+    public record ListingRow(Listing data, String blob) {
+        public Listing decode() {
+            return new Listing(data.id(), data.ownerUuid(), data.ownerName(), ItemSerializer.deserialize(blob),
+                    data.currencyId(), data.price(), data.createdAt(), data.expiresAt(), data.status(), data.buyerUuid());
+        }
+    }
+
+    public PageResult<ListingRow> page(UUID owner, boolean history, String currency, BrowseSort sort, int requested, int size) {
+        return db.withConnection(c -> {
+            String where = " WHERE 1=1";
+            List<Object> args = new ArrayList<>();
+            if (!history) {
+                where += " AND status='ACTIVE' AND expires_at>?";
+                args.add(System.currentTimeMillis());
+            }
+            if (owner != null) {
+                where += " AND owner_uuid=?";
+                args.add(owner.toString());
+            }
+            if (currency != null) {
+                where += " AND currency_id=?";
+                args.add(currency);
+            }
+            int total;
+            try (PreparedStatement count = c.prepareStatement("SELECT COUNT(*) FROM listings" + where)) {
+                for (int i=0; i<args.size(); i++) count.setObject(i+1, args.get(i));
+                try (ResultSet rs = count.executeQuery()) { total = rs.next() ? rs.getInt(1) : 0; }
+            }
+            int pages = Math.max(1, (int)Math.ceil(total / (double)size));
+            int index = Math.clamp(requested, 0, pages-1);
+            List<ListingRow> rows = new ArrayList<>();
+            try (PreparedStatement ps = c.prepareStatement("SELECT * FROM listings" + where
+                    + " ORDER BY " + sort.sql() + " LIMIT ? OFFSET ?")) {
+                args.add(size);
+                args.add(index * size);
+                for (int i=0; i<args.size(); i++) ps.setObject(i+1, args.get(i));
                 try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) list.add(mapListing(rs));
+                    while (rs.next()) rows.add(new ListingRow(mapListing(rs, null), rs.getString("item_blob")));
                 }
             }
-            return list;
+            return new PageResult<>(rows, index, pages, total);
         });
     }
 
     public int countActive() {
         return db.withConnection(c -> {
-            try (PreparedStatement ps = c.prepareStatement("SELECT COUNT(*) FROM listings WHERE status='ACTIVE'")) {
+            try (PreparedStatement ps = c.prepareStatement("SELECT COUNT(*) FROM listings WHERE status='ACTIVE' AND expires_at>?")) {
+                ps.setLong(1, System.currentTimeMillis());
                 try (ResultSet rs = ps.executeQuery()) {
                     return rs.next() ? rs.getInt(1) : 0;
                 }
             }
-        });
-    }
-
-    public List<Listing> getPlayerListings(UUID owner, int page, int pageSize) {
-        int offset = Math.max(0, page) * pageSize;
-        return db.withConnection(c -> {
-            List<Listing> list = new ArrayList<>();
-            try (PreparedStatement ps = c.prepareStatement("""
-                SELECT * FROM listings WHERE owner_uuid=? ORDER BY created_at DESC LIMIT ? OFFSET ?
-            """)) {
-                ps.setString(1, owner.toString());
-                ps.setInt(2, pageSize);
-                ps.setInt(3, offset);
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) list.add(mapListing(rs));
-                }
-            }
-            return list;
         });
     }
 
@@ -117,52 +148,82 @@ public final class AuctionRepository {
     public List<Listing> getExpiredActive(long now) {
         return db.withConnection(c -> {
             List<Listing> list = new ArrayList<>();
-            try (PreparedStatement ps = c.prepareStatement("SELECT * FROM listings WHERE status='ACTIVE' AND expires_at <= ?")) {
+            try (PreparedStatement ps = c.prepareStatement("SELECT id,owner_uuid,owner_name,currency_id,price,created_at,expires_at,status,buyer_uuid FROM listings WHERE status='ACTIVE' AND expires_at <= ? ORDER BY expires_at LIMIT 500")) {
                 ps.setLong(1, now);
                 try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) list.add(mapListing(rs));
+                    while (rs.next()) list.add(mapListing(rs, null));
                 }
             }
             return list;
         });
     }
 
-    public boolean markSold(long id, UUID buyer, long soldAt) {
+    public boolean purchase(Listing offer, UUID buyer, long now) {
         return db.transaction(c -> {
-            try (PreparedStatement lock = c.prepareStatement("SELECT status FROM listings WHERE id=?")) {
-                lock.setLong(1, id);
-                try (ResultSet rs = lock.executeQuery()) {
-                    if (!rs.next() || !"ACTIVE".equalsIgnoreCase(rs.getString(1))) return false;
-                }
-            }
-            try (PreparedStatement ps = c.prepareStatement("UPDATE listings SET status='SOLD', buyer_uuid=?, sold_at=? WHERE id=? AND status='ACTIVE'")) {
+            try (PreparedStatement ps = c.prepareStatement("""
+                    UPDATE listings SET status='SOLD', buyer_uuid=?, sold_at=?
+                    WHERE id=? AND status='ACTIVE' AND expires_at>? AND owner_uuid=?
+                    AND owner_uuid<>? AND price=? AND price>0 AND currency_id=?
+                    """)) {
                 ps.setString(1, buyer.toString());
-                ps.setLong(2, soldAt);
-                ps.setLong(3, id);
-                return ps.executeUpdate() > 0;
+                ps.setLong(2, now);
+                ps.setLong(3, offer.id());
+                ps.setLong(4, now);
+                ps.setString(5, offer.ownerUuid().toString());
+                ps.setString(6, buyer.toString());
+                ps.setInt(7, offer.price());
+                ps.setString(8, offer.currencyId());
+                if (ps.executeUpdate() != 1) return false;
             }
+            deliver(c, offer.id(), buyer, "BUY", now);
+            deliver(c, offer.id(), offer.ownerUuid(), "SALE", now);
+            return true;
         });
     }
 
-    public boolean markCancelled(long id) {
+    public boolean returnListing(long id, UUID owner, boolean expired, long now) {
         return db.transaction(c -> {
-            try (PreparedStatement ps = c.prepareStatement("UPDATE listings SET status='CANCELLED' WHERE id=? AND status='ACTIVE'")) {
+            String sql = "UPDATE listings SET status=? WHERE id=? AND owner_uuid=? AND status='ACTIVE'"
+                    + (expired ? " AND expires_at<=?" : "");
+            try (PreparedStatement ps = c.prepareStatement(sql)) {
+                ps.setString(1, expired ? "EXPIRED" : "CANCELLED");
+                ps.setLong(2, id);
+                ps.setString(3, owner.toString());
+                if (expired) ps.setLong(4, now);
+                if (ps.executeUpdate() != 1) return false;
+            }
+            deliver(c, id, owner, expired ? "EXPIRED" : "CANCEL", now);
+            return true;
+        });
+    }
+
+    // Copy the committed listing bytes, never an item decorated for preview.
+    private static void deliver(Connection c, long id, UUID recipient, String reason, long now) throws SQLException {
+        String values = reason.equals("SALE") ? "'MONEY',NULL,currency_id,price" : "'ITEM',item_blob,NULL,NULL";
+        try (PreparedStatement ps = c.prepareStatement(
+                "INSERT INTO deliveries(owner_uuid,type,item_blob,currency_id,amount,source_listing_id,reason,created_at,claimed) "
+                + "SELECT ?," + values + ",id,?,?,0 FROM listings WHERE id=?")) {
+            ps.setString(1, recipient.toString());
+            ps.setString(2, reason);
+            ps.setLong(3, now);
+            ps.setLong(4, id);
+            if (ps.executeUpdate() != 1) throw new SQLException("Delivery insert failed for listing " + id);
+        }
+    }
+
+    public void restoreClaim(long id, UUID owner) {
+        db.transaction(c -> {
+            try (PreparedStatement ps = c.prepareStatement(
+                    "UPDATE deliveries SET claimed=0, claimed_at=NULL WHERE id=? AND owner_uuid=? AND claimed=1")) {
                 ps.setLong(1, id);
-                return ps.executeUpdate() > 0;
+                ps.setString(2, owner.toString());
+                if (ps.executeUpdate() != 1) throw new SQLException("Unable to restore delivery " + id);
+                return null;
             }
         });
     }
 
-    public boolean markExpired(long id) {
-        return db.transaction(c -> {
-            try (PreparedStatement ps = c.prepareStatement("UPDATE listings SET status='EXPIRED' WHERE id=? AND status='ACTIVE'")) {
-                ps.setLong(1, id);
-                return ps.executeUpdate() > 0;
-            }
-        });
-    }
-
-    public long createDelivery(Delivery delivery) {
+    public long createDelivery(Delivery delivery, String blob) {
         return db.transaction(c -> {
             try (PreparedStatement ps = c.prepareStatement("""
                 INSERT INTO deliveries(owner_uuid, type, item_blob, currency_id, amount, source_listing_id, reason, created_at, claimed, claimed_at)
@@ -170,7 +231,7 @@ public final class AuctionRepository {
             """, Statement.RETURN_GENERATED_KEYS)) {
                 ps.setString(1, delivery.ownerUuid().toString());
                 ps.setString(2, delivery.type().name());
-                ps.setString(3, delivery.item() == null ? null : ItemSerializer.serialize(delivery.item()));
+                ps.setString(3, blob);
                 ps.setString(4, delivery.currencyId());
                 if (delivery.amount() <= 0) ps.setObject(5, null); else ps.setInt(5, delivery.amount());
                 ps.setLong(6, delivery.sourceListingId());
@@ -180,18 +241,25 @@ public final class AuctionRepository {
                 try (ResultSet rs = ps.getGeneratedKeys()) {
                     if (rs.next()) return rs.getLong(1);
                 }
-                return -1L;
+                throw new SQLException("Missing generated id");
             }
         });
     }
 
-    public List<Delivery> getPlayerDeliveries(UUID owner) {
+    public record DeliveryRow(Delivery data, String blob) {
+        public Delivery decode() {
+            return new Delivery(data.id(), data.ownerUuid(), data.type(), ItemSerializer.deserialize(blob),
+                    data.currencyId(), data.amount(), data.sourceListingId(), data.reason(), data.createdAt(), data.claimed());
+        }
+    }
+
+    public List<DeliveryRow> getPlayerDeliveries(UUID owner) {
         return db.withConnection(c -> {
-            List<Delivery> list = new ArrayList<>();
+            List<DeliveryRow> list = new ArrayList<>();
             try (PreparedStatement ps = c.prepareStatement("SELECT * FROM deliveries WHERE owner_uuid=? AND claimed=0 ORDER BY created_at DESC")) {
                 ps.setString(1, owner.toString());
                 try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) list.add(mapDelivery(rs));
+                    while (rs.next()) list.add(new DeliveryRow(mapDelivery(rs, null), rs.getString("item_blob")));
                 }
             }
             return list;
@@ -214,7 +282,7 @@ public final class AuctionRepository {
             try (PreparedStatement ps = c.prepareStatement("SELECT * FROM deliveries WHERE id=?")) {
                 ps.setLong(1, id);
                 try (ResultSet rs = ps.executeQuery()) {
-                    if (rs.next()) return Optional.of(mapDelivery(rs));
+                    if (rs.next()) return Optional.of(mapDelivery(rs, ItemSerializer.deserialize(rs.getString("item_blob"))));
                 }
             }
             return Optional.empty();
@@ -253,12 +321,12 @@ public final class AuctionRepository {
         });
     }
 
-    private Listing mapListing(ResultSet rs) throws SQLException {
+    private Listing mapListing(ResultSet rs, ItemStack item) throws SQLException {
         return new Listing(
                 rs.getLong("id"),
                 UUID.fromString(rs.getString("owner_uuid")),
                 rs.getString("owner_name"),
-                ItemSerializer.deserialize(rs.getString("item_blob")),
+                item,
                 rs.getString("currency_id"),
                 rs.getInt("price"),
                 rs.getLong("created_at"),
@@ -268,12 +336,12 @@ public final class AuctionRepository {
         );
     }
 
-    private Delivery mapDelivery(ResultSet rs) throws SQLException {
+    private Delivery mapDelivery(ResultSet rs, ItemStack item) throws SQLException {
         return new Delivery(
                 rs.getLong("id"),
                 UUID.fromString(rs.getString("owner_uuid")),
                 DeliveryType.valueOf(rs.getString("type")),
-                rs.getString("item_blob") == null ? null : ItemSerializer.deserialize(rs.getString("item_blob")),
+                item,
                 rs.getString("currency_id"),
                 rs.getObject("amount") == null ? 0 : rs.getInt("amount"),
                 rs.getLong("source_listing_id"),

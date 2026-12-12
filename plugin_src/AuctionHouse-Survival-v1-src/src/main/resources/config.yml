@@ -2,6 +2,13 @@ language: vi_VN
 page-size: 21
 listing-expire-hours: 48
 sell-cooldown-seconds: 15
+# Max number of ACTIVE listings a player can have at once. 0 = unlimited.
+# Players with auctionhouse.bypass.limit ignore this cap.
+max-listings-per-player: 10
+# Broadcast a chat message to all online players whenever a new listing goes up.
+broadcast-new-listings: true
+# Only broadcast listings priced at or above this amount (0 = broadcast all).
+broadcast-min-price: 0
 debug: false
 
 database:
@@ -22,6 +29,10 @@ gui:
   price-step-small: 1
   price-step-large: 10
   browse-columns: 7
+  # Group identical listings (same item + currency + price) into one Browse
+  # slot with a stacked count, instead of one slot per listing. Grouping only
+  # applies within a single page.
+  group-identical-listings: true
 
 sounds:
   click: UI_BUTTON_CLICK
