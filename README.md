@@ -48,10 +48,10 @@ mvn test-compile exec:java -Dexec.mainClass=dev.ahs.database.AuctionRegression -
 ```
 Các lớp khác gồm dev.ahs.gui.PriceSmoke, dev.ahs.gui.SortSmoke dev.ahs.gui.ContractSmoke và dev.ahs.util.ShulkerSmoke.
 
-JAR bàn giao được biên dịch ngoại tuyến bằng javac --release 25 với Paper 26.1.2.build.74-stable, kiểm tra biên dịch thêm 26.2.build.135-stable. Đóng gói SQLite 3.54.1.0 và MySQL Connector/J 8.4.0. Kiểm tra 39 tình huống SQL, 14 trường hợp giá, sắp xếp và gom tin, YAML và hợp đồng API. Chưa chạy Maven, server, client, MySQL thật hoặc nâng cấp dữ liệu server thật. Kho đồ Minecraft và SQL không cùng một transaction. Vẫn cần đối soát nếu tiến trình bị dừng đột ngột.
+JAR bàn giao được biên dịch ngoại tuyến bằng javac --release 25 với Paper 26.1.2.build.74-stable, kiểm tra biên dịch thêm 26.2.build.135-stable. JAR gọn dùng driver JDBC đi kèm Paper. Đã kiểm tra với SQLite 3.49.1.0 và MySQL Connector/J 9.2.0 từ Paper 26.2. Bản server tùy chỉnh đã loại bỏ JDBC cần cung cấp lại driver phù hợp. Kiểm tra 39 tình huống SQL, 14 trường hợp giá, sắp xếp và gom tin, YAML và hợp đồng API. Chưa chạy Maven, server, client, MySQL thật hoặc nâng cấp dữ liệu server thật. Kho đồ Minecraft và SQL không cùng một transaction. Vẫn cần đối soát nếu tiến trình bị dừng đột ngột.
 
 ### Mô phỏng giao diện
 
 qa/MockCheck.java là bài kiểm tra độc lập dùng MockBukkit v26.1.2 4.115.0 và JDK 25. Chạy bằng Java source launcher với JAR đã build, Paper API, MockBukkit và các phụ thuộc trên classpath. Đã nạp plugin, kiểm tra hộp trống và hai dạng lưu, bảo toàn ô trống, chuột phải, tám kiểu nhấn, kéo thả, quay lại, vật liệu cấm và hoàn đúng một hộp khi hủy bán. Mô phỏng kiểm tra sự kiện bị hủy, không thay thế thử nghiệm client thật.
 
-SHA-256 của bản JAR kiểm thử ngoại tuyến là `e394cb992172c7f0aa9b943269d0d2e8738f472afbba8a9b40fbe177bf95641c`.
+SHA-256 của bản JAR kiểm thử ngoại tuyến là `6276ac88feeef1d1bbc5159140bb4fccf0037defee0715f928f418de1d274dc7`.
