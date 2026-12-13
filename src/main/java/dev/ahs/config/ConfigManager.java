@@ -23,6 +23,7 @@ public final class ConfigManager {
             for (String group : defaults.getConfigurationSection("slots").getKeys(false)) {
                 int size = group.equals("preview") || group.equals("mine-detail") ? 27 : 54;
                 var used = new java.util.HashSet<Integer>();
+                if (group.equals("browse") || group.equals("preview")) used.add(4);
                 if (group.equals("price") || group.equals("mine-detail")) used.add(13);
                 String root = "slots." + group;
                 for (String field : defaults.getConfigurationSection(root).getKeys(false)) {

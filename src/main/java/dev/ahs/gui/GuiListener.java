@@ -40,6 +40,7 @@ public final class GuiListener implements Listener {
         if (!topClick && holder.type() != MenuType.SELL_PLACE) return;
         GuiSession session = gui.session(player);
         if (session.clickQueued || session.awaitingPrice || pending.contains(player.getUniqueId())) return;
+        boolean right = event.getClick() == ClickType.RIGHT;
         int slot = event.getSlot();
         ItemStack snapshot = event.getCurrentItem() == null ? null : event.getCurrentItem().clone();
         long revision = session.revision;
@@ -51,6 +52,27 @@ public final class GuiListener implements Listener {
                     || player.getOpenInventory().getTopInventory().getHolder() != holder
                     || pending.contains(player.getUniqueId())) return;
             if (!topClick && !java.util.Objects.equals(snapshot, player.getInventory().getItem(slot))) return;
+            if (holder.type() == MenuType.SHULKER) {
+                if (raw == 27) gui.backFromShulker(player, session);
+                return;
+            }
+            if (right && topClick && dev.ahs.util.ShulkerContents.isBox(snapshot)) {
+                if (java.util.Objects.equals(snapshot, top.getItem(raw)))
+                    gui.openShulker(player, session, top, snapshot);
+                return;
+            }
+            if (right && holder.type() == MenuType.BROWSE && player.hasPermission("auctionhouse.use")) {
+                if (raw == guiCfg().getInt("slots.browse.sort", 51)) {
+                    session.browseSort = dev.ahs.model.BrowseSort.NEWEST;
+                    gui.openBrowse(player, 0);
+                    return;
+                }
+                if (raw == guiCfg().getInt("slots.browse.filter", 46)) {
+                    session.browseFilterCurrency = null;
+                    gui.openBrowse(player, 0);
+                    return;
+                }
+            }
             dispatch(player, session, holder, top, topClick, raw, slot, snapshot);
         });
     }
@@ -63,7 +85,7 @@ public final class GuiListener implements Listener {
             case ADMIN -> "admin";
             case BROWSE, FILTER -> "use";
             case CLAIM, CLAIM_DETAIL -> "claim";
-            case PREVIEW -> null;
+            case PREVIEW, SHULKER -> null;
         };
         if (permission != null && !allowed(player, permission)) return;
         switch (holder.type()) {
@@ -128,6 +150,7 @@ public final class GuiListener implements Listener {
             gui.openPreview(player, GuiManager.selectListing(player, session.browseSlots.get(raw)));
             return;
         }
+        if (raw == 4) { gui.personalStats(player); return; }
         if      (raw == guiCfg().getInt("slots.browse.previous", 45)) gui.openBrowse(player, Math.max(0, session.page - 1));
         else if (raw == guiCfg().getInt("slots.browse.next",     53)) { if (session.page + 1 < session.totalPages) gui.openBrowse(player, session.page + 1); }
         else if (raw == guiCfg().getInt("slots.browse.filter", 46)) gui.openFilter(player);

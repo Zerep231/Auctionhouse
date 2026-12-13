@@ -51,6 +51,13 @@ public final class AuctionRegression {
                 check(winners==1 && repo.countDeliveriesTotal()==2, "16 competing buyers, one sale");
             }
             check(!repo.returnListing(1, seller, false, now), "no cancel after sale");
+            check(repo.tradeTotals(seller).equals(List.of(new AuctionRepository.TradeTotal("diamond",1,64,0,0))),
+                    "seller reports only completed proceeds");
+            try (var sale = sql.executeQuery("SELECT buyer_uuid FROM listings WHERE id=1")) {
+                if (!sale.next()) throw new AssertionError("buyer missing");
+                check(repo.tradeTotals(UUID.fromString(sale.getString(1))).equals(
+                        List.of(new AuctionRepository.TradeTotal("diamond",0,0,1,64))),"buyer spending");
+            }
             try (var rs=sql.executeQuery("SELECT * FROM deliveries ORDER BY id")) {
                 check(rs.next() && "original".equals(rs.getString("item_blob")), "exact item bytes");
                 check(rs.next() && seller.toString().equals(rs.getString("owner_uuid")) && rs.getInt("amount")==64,
@@ -124,8 +131,14 @@ public final class AuctionRegression {
                 });
                 check(faulty.recorded("TEST",seller,c -> 88L)==88L, "successful transaction survives lost " + fault + " acknowledgement");
             }
+            check(repo.page(seller,true,null,BrowseSort.OLDEST,0,2).items().getFirst().data().id()==1,
+                    "oldest first with stable ID tie-break");
+            sql.executeUpdate("INSERT INTO listings(owner_uuid,owner_name,item_blob,currency_id,price,created_at,expires_at,status,buyer_uuid)"
+                    + " SELECT owner_uuid,owner_name,item_blob,'emerald',8,created_at,expires_at,status,buyer_uuid FROM listings WHERE id=1");
+            check(repo.tradeTotals(seller).equals(List.of(new AuctionRepository.TradeTotal("diamond",1,64,0,0),
+                    new AuctionRepository.TradeTotal("emerald",1,8,0,0))), "no mixing mineral balances");
             Path copy=dir.resolve("backup.db");
-            try (var ps=live.prepareStatement("VACUUM INTO ?")) {
+            try (var backup=provider.getConnection(); var ps=backup.prepareStatement("VACUUM INTO ?")) {
                 ps.setString(1,copy.toString());
                 ps.execute();
             }

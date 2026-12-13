@@ -54,7 +54,17 @@ admin:
   cache: "&dCache"
   debug: "&cDebug"
   inspect: "&fInspect"
+shulker:
+  title: "&8Shulker Box • Read only"
+  back: "&eBack"
+  summary: "&b%slots%/27 slots &7• &f%count% items"
+  hint: "&bRight-click a shulker box to inspect it"
+  empty: "&7No visible contents."
+  locked: "&7Read only. Go back to continue."
 messages:
+  shulker-unavailable: "&cThis box is unreadable or has unresolved loot."
+  personal-summary: "&bActive &f%active% &7• &ePending &f%pending%"
+  personal-trades: "&f%currency% &7• &aSold %sold%, earned %earned% &7• &eBought %bought%, spent %spent%"
   insufficient-funds: "&cYou need %price% in storage. Only plain currency items count."
   backup-failed: "&cBackup failed. Check SQLite and server logs."
   transaction-error: "&cTransaction failed. Please try again later."

@@ -70,6 +70,7 @@ public final class AHCommand implements CommandExecutor, TabCompleter {
                 admin.backupAsync(player);
             }
             case "cleanup" -> gui.cleanup(player);
+            case "me" -> gui.personalStats(player);
             case "stats" -> gui.showStats(player);
             case "inspect" -> {
                 if (!player.hasPermission("auctionhouse.inspect")) { player.sendMessage(lang.compMsg("no-permission", null)); return true; }
@@ -95,12 +96,12 @@ public final class AHCommand implements CommandExecutor, TabCompleter {
         if (args.length == 2 && args[0].equalsIgnoreCase("sell") && sender.hasPermission("auctionhouse.sell")
                 && "hand".startsWith(args[1].toLowerCase(java.util.Locale.ROOT))) return List.of("hand");
         if (args.length == 1) {
-            for (String s : List.of("sell", "price", "mine", "history", "filter", "claim", "admin", "reload", "backup", "cleanup", "stats", "inspect")) {
+            for (String s : List.of("sell", "price", "mine", "history", "filter", "claim", "admin", "reload", "backup", "cleanup", "me", "stats", "inspect")) {
                 String node = switch (s) {
                     case "price" -> "sell";
                     case "history" -> "mine";
                     case "stats" -> "admin";
-                    case "filter" -> "use";
+                    case "filter", "me" -> "use";
                     default -> s;
                 };
                 if (sender.hasPermission("auctionhouse." + node) && s.startsWith(args[0].toLowerCase(java.util.Locale.ROOT))) out.add(s);

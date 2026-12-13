@@ -29,7 +29,7 @@ import java.util.UUID;
 import java.util.concurrent.*;
 import java.util.function.IntSupplier;
 
-public final class AuctionHousePlugin extends JavaPlugin {
+public class AuctionHousePlugin extends JavaPlugin {
     private static AuctionHousePlugin instance;
     private Runnable unregisterPlaceholders;
     private ApiProvider api;
