@@ -57,6 +57,31 @@ public final class AuctionRepository {
         });
     }
 
+    public record TradeTotal(String currency, long sold, long earned, long bought, long spent) {}
+
+    /** Never sum mineral units across unrelated currencies. */
+    public List<TradeTotal> tradeTotals(UUID player) {
+        return db.withConnection(c -> {
+            try (var ps = c.prepareStatement("""
+                    SELECT currency_id,
+                        SUM(CASE WHEN owner_uuid=? THEN 1 ELSE 0 END),
+                        SUM(CASE WHEN owner_uuid=? THEN price ELSE 0 END),
+                        SUM(CASE WHEN buyer_uuid=? THEN 1 ELSE 0 END),
+                        SUM(CASE WHEN buyer_uuid=? THEN price ELSE 0 END)
+                    FROM listings WHERE status='SOLD' AND (owner_uuid=? OR buyer_uuid=?)
+                    GROUP BY currency_id ORDER BY currency_id
+                    """)) {
+                for (int i=1;i<=6;i++) ps.setString(i, player.toString());
+                List<TradeTotal> result = new ArrayList<>();
+                try (var rs=ps.executeQuery()) {
+                    while (rs.next()) result.add(new TradeTotal(rs.getString(1), rs.getLong(2),
+                            rs.getLong(3), rs.getLong(4), rs.getLong(5)));
+                }
+                return List.copyOf(result);
+            }
+        });
+    }
+
     public int countActiveForOwner(UUID owner) {
         return db.withConnection(c -> {
             try (PreparedStatement ps = c.prepareStatement(

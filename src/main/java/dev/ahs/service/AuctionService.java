@@ -236,8 +236,9 @@ public final class AuctionService {
 
     public boolean isSellAllowed(Player player, ItemStack item) {
         if (item == null || item.getType().isAir() || item.getAmount() <= 0 || item.getAmount() > item.getMaxStackSize()) return false;
-        return !blacklist.isBlacklisted(item.getType())
-                || player.hasPermission("auctionhouse.bypass.blacklist");
+        boolean bypass = player.hasPermission("auctionhouse.bypass.blacklist");
+        return (bypass || !blacklist.isBlacklisted(item.getType()))
+                && dev.ahs.util.ShulkerContents.allowed(item, type -> !bypass && blacklist.isBlacklisted(type));
     }
 
     public long sellCooldownRemaining(Player player) {

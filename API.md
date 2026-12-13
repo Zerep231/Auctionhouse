@@ -1,7 +1,7 @@
-# zauctionhouse 1.6.0 developer API
+# zauctionhouse 1.7.0 developer API
 
 Target Paper 26.1.2 and Java 25. Compile against the plugin JAR with Gradle
-`compileOnly(files("libs/zauctionhouse-1.6.0.jar"))` or Maven provided scope.
+`compileOnly(files("libs/zauctionhouse-1.7.0.jar"))` or Maven provided scope.
 Declare `depend: [zauctionhouse]` in the consumer plugin.yml. Never shade the
 API or event classes into the consumer. Use the registered service and the
 events documented below. Service, repository and GUI implementation classes

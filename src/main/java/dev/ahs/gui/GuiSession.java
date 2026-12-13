@@ -29,6 +29,8 @@ public final class GuiSession {
     public long revision;
     boolean awaitingPrice;
     boolean clickQueued;
+    org.bukkit.inventory.Inventory previewParent;
+    long nextStatsTick;
     public int totalPages = 1;
     public boolean suppressCloseHandling = false;
     public final Map<Integer, Listing> mineSlots = new LinkedHashMap<>();

@@ -13,6 +13,7 @@ import dev.ahs.model.PageResult;
 import dev.ahs.service.AdminService;
 import dev.ahs.service.AuctionService;
 import dev.ahs.util.GuiItems;
+import dev.ahs.util.ShulkerContents;
 import dev.ahs.util.TimeUtil;
 import dev.ahs.util.Txt;
 import net.kyori.adventure.text.Component;
@@ -64,7 +65,8 @@ public final class GuiManager {
     public void closeAll() {
         for (Player player : Bukkit.getOnlinePlayers()) {
             clearSession(player);
-            if (player.getOpenInventory().getTopInventory().getHolder() instanceof MenuHolder) {
+            var top = player.getOpenInventory().getTopInventory();
+            if (top != null && top.getHolder() instanceof MenuHolder) {
                 player.closeInventory();
             }
         }
@@ -99,7 +101,45 @@ public final class GuiManager {
         if (session != null && !session.suppressCloseHandling) clearSession(player);
     }
 
+    void openShulker(Player player, GuiSession session, Inventory parent, ItemStack box) {
+        if (!allowed(player, "preview.shulker") || session.screen == MenuType.SHULKER) return;
+        ItemStack[] contents;
+        try { contents = ShulkerContents.snapshot(box); }
+        catch (RuntimeException ex) {
+            player.sendMessage(lang.compMsg("shulker-unavailable", null));
+            return;
+        }
+        MenuHolder holder = new MenuHolder(MenuType.SHULKER);
+        Inventory view = Bukkit.createInventory(holder, 36, lang.comp("shulker.title"));
+        holder.setInventory(view);
+        int occupied = 0;
+        int count = 0;
+        for (int i = 0; i < contents.length; i++) {
+            ItemStack child = contents[i];
+            if (child == null || child.getType().isAir()) continue;
+            view.setItem(i, child);
+            occupied++;
+            count += child.getAmount();
+        }
+        view.setItem(27, GuiItems.button(Material.ARROW, lang.raw("shulker.back")));
+        view.setItem(31, GuiItems.button(Material.BOOK, lang.raw("shulker.summary")
+                .replace("%slots%", String.valueOf(occupied)).replace("%count%", String.valueOf(count)),
+                lang.raw(occupied == 0 ? "shulker.empty" : "shulker.locked")));
+        session.previewParent = parent;
+        session.screen = MenuType.SHULKER;
+        openInventory(player, session, view);
+    }
+
+    void backFromShulker(Player player, GuiSession session) {
+        Inventory parent = session.previewParent;
+        if (parent == null || !(parent.getHolder() instanceof MenuHolder previous)
+                || previous.type() == MenuType.SHULKER) { player.closeInventory(); return; }
+        session.screen = previous.type();
+        openInventory(player, session, parent);
+    }
+
     private void openInventory(Player player, GuiSession session, Inventory inv) {
+        if (session.screen != MenuType.SHULKER) session.previewParent = null;
         session.revision++;
         session.awaitingPrice = false;
         session.suppressCloseHandling = true;
@@ -174,7 +214,8 @@ public final class GuiManager {
 
         inv.setItem(4, GuiItems.button(Material.OAK_SIGN, lang.raw("browse.header"),
                 result.totalCount() == 0 ? "&7Chưa có tin phù hợp. Thử đổi bộ lọc." : "&f" + result.totalCount() + " tin • Nhấn để xem từng tin.",
-                "&7Bán đồ đang cầm: &e/ah sell hand"));
+                "&7Bán đồ đang cầm: &e/ah sell hand", "&bNhấn để xem thống kê cá nhân",
+                lang.raw("shulker.hint")));
 
         int[] slots = config.gui().getIntegerList("slots.browse.listing").stream().mapToInt(Integer::intValue).toArray();
         List<List<Listing>> groups = groupListings(result.items(),
@@ -186,8 +227,8 @@ public final class GuiManager {
         }
 
         String filter = session.browseFilterCurrency == null ? "Tất cả" : service.currencyName(session.browseFilterCurrency);
-        inv.setItem(config.gui().getInt("slots.browse.filter", 46), GuiItems.button(Material.HOPPER, "&eLọc: " + filter));
-        inv.setItem(config.gui().getInt("slots.browse.sort", 51), GuiItems.button(Material.COMPARATOR, "&eSắp xếp: " + session.browseSort.label()));
+        inv.setItem(config.gui().getInt("slots.browse.filter", 46), GuiItems.button(Material.HOPPER, "&eLọc: " + filter, "&7Chuột phải để bỏ lọc"));
+        inv.setItem(config.gui().getInt("slots.browse.sort", 51), GuiItems.button(Material.COMPARATOR, "&eSắp xếp: " + session.browseSort.label(), "&7Chuột phải để về mới nhất"));
         inv.setItem(config.gui().getInt("slots.browse.previous", 45), pageArrow(session, false));
         inv.setItem(config.gui().getInt("slots.browse.sell",     47), GuiItems.button(Material.EMERALD, "&aĐăng bán"));
         inv.setItem(config.gui().getInt("slots.browse.mine",     48), GuiItems.button(Material.CHEST, "&bTin của tôi"));
@@ -267,7 +308,8 @@ public final class GuiManager {
                 "&7Người bán: &f" + listing.ownerName(),
                 "&6Tổng giá: &e"       + service.priceText(listing),
                 "&7Hết hạn: &f"   + TimeUtil.formatRemaining(listing.expiresAt() - System.currentTimeMillis()),
-                count > 1 ? "&e" + count + " tin giống nhau • Nhấn để xem một tin" : "&eNhấn để xem"
+                ShulkerContents.isBox(item) ? lang.raw("shulker.hint")
+                        : count > 1 ? "&e" + count + " tin giống nhau • Nhấn để xem một tin" : "&eNhấn để xem"
         ));
         item.setItemMeta(meta);
         return item;
@@ -285,6 +327,11 @@ public final class GuiManager {
         holder.setInventory(inv);
 
         inv.setItem(config.gui().getInt("slots.preview.item", 13), listing.item().clone());
+        if (ShulkerContents.isBox(listing.item()) && player.hasPermission("auctionhouse.preview.shulker")) {
+            ItemStack center = listing.item().clone();
+            center.editMeta(meta -> addDetails(meta, List.of(lang.raw("shulker.hint"))));
+            inv.setItem(config.gui().getInt("slots.preview.item", 13), center);
+        }
         String blocked = listing.ownerUuid().equals(player.getUniqueId()) ? "Đây là tin của bạn"
                 : !player.hasPermission("auctionhouse.buy") ? "Bạn không có quyền mua"
                 : listing.expiresAt() <= System.currentTimeMillis() ? "Tin đã hết hạn"
@@ -692,7 +739,7 @@ public final class GuiManager {
         });
     }
 
-    private <T> void runAdminQuery(Player player, String permission, java.util.function.Supplier<T> query,
+    private <T> void runPlayerQuery(Player player, String permission, java.util.function.Supplier<T> query,
                                    java.util.function.Consumer<T> display) {
         if (!allowed(player, permission)) return;
         Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
@@ -712,8 +759,30 @@ public final class GuiManager {
         });
     }
 
+    public void personalStats(Player player) {
+        if (!allowed(player, "use")) return;
+        var session = session(player);
+        long tick = Bukkit.getCurrentTick();
+        if (tick < session.nextStatsTick) return;
+        session.nextStatsTick = tick + 60;
+        UUID id = player.getUniqueId();
+        var repo = plugin.auctionRepository();
+        record Summary(int active, int pending, List<dev.ahs.repository.AuctionRepository.TradeTotal> totals) {}
+        runPlayerQuery(player, "use", () -> new Summary(repo.countActiveForOwner(id),
+                repo.countDeliveries(id), repo.tradeTotals(id)), stats -> {
+            player.sendMessage(lang.compMsg("personal-summary", Map.of(
+                    "active", String.valueOf(stats.active()), "pending", String.valueOf(stats.pending()))));
+            for (var t : stats.totals()) {
+                player.sendMessage(lang.compMsg("personal-trades", Map.of(
+                        "currency", service.currencyName(t.currency()), "sold", Long.toString(t.sold()),
+                        "earned", Long.toString(t.earned()), "bought", Long.toString(t.bought()),
+                        "spent", Long.toString(t.spent()))));
+            }
+        });
+    }
+
     public void showStats(Player player) {
-        runAdminQuery(player, "admin", adminService::stats, stats -> {
+        runPlayerQuery(player, "admin", adminService::stats, stats -> {
             player.sendMessage(lang.comp("stats.header"));
             player.sendMessage(lang.compMsg("stats.active-listings", Map.of("count", String.valueOf(stats.activeListings()))));
             player.sendMessage(lang.compMsg("stats.deliveries", Map.of("count", String.valueOf(stats.deliveries()))));
@@ -722,14 +791,14 @@ public final class GuiManager {
     }
 
     public void cleanup(Player player) {
-        runAdminQuery(player, "cleanup", adminService::cleanup,
+        runPlayerQuery(player, "cleanup", adminService::cleanup,
                 count -> player.sendMessage(lang.compMsg("cleanup-complete", null)));
     }
 
     public void inspect(Player player, UUID target, String name) {
         record Counts(int listings, int deliveries) {}
         var repository = plugin.auctionRepository();
-        runAdminQuery(player, "inspect", () -> new Counts(repository.countActiveForOwner(target),
+        runPlayerQuery(player, "inspect", () -> new Counts(repository.countActiveForOwner(target),
                 repository.countDeliveries(target)), counts -> {
             player.sendMessage(Component.text(name + " • " + counts.listings() + " tin đang bán • "
                     + counts.deliveries() + " mục chưa nhận"));

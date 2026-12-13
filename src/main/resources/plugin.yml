@@ -1,5 +1,5 @@
 name: zauctionhouse
-version: 1.6.0
+version: 1.7.0
 main: dev.ahs.AuctionHousePlugin
 api-version: "26.1"
 author: Zerep231
@@ -9,13 +9,16 @@ description: GUI-first auction house for Paper 26.1.2+ with vanilla mineral curr
 commands:
   ah:
     description: Mở giao diện nhà đấu giá
-    usage: /ah [sell [hand]|price <amount>|mine|history|filter|claim|admin|reload|backup|cleanup|stats|inspect]
+    usage: /ah [sell [hand]|price <amount>|mine|history|filter|claim|admin|reload|backup|cleanup|me|stats|inspect]
     aliases: [auction, auctionhouse, zah]
   claim:
     description: Nhận vật phẩm / khoáng sản từ đấu giá
     usage: /claim [all]
 
 permissions:
+  auctionhouse.preview.shulker:
+    description: Xem bản sao nội dung hộp shulker
+    default: true
   auctionhouse.use:
     description: Mở /ah
     default: true
