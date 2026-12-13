@@ -1,0 +1,23 @@
+name: Publish zauctionhouse v1.7.0
+on:
+  push:
+    branches: ['release/publish-v1.7.0']
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'Zerep231/Auctionhouse'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify tested artifact
+        run: |
+          echo '6276ac88feeef1d1bbc5159140bb4fccf0037defee0715f928f418de1d274dc7  zauctionhouse-1.7.0.jar' | sha256sum -c -
+      - name: Publish the verified JAR from the 1.7.0 source commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v1.7.0 zauctionhouse-1.7.0.jar --target c99863919564b8c26313d861da297dad3b66787d --title 'zauctionhouse v1.7.0' --notes-file RELEASE-v1.7.0.md --latest
